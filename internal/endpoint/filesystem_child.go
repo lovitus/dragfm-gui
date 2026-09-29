@@ -2,24 +2,28 @@ package endpoint
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/lovitus/dragfm-gui/internal/boundedbuf"
 )
 
 const FilesystemChildFlag = "--dragfm-filesystem-op"
 
 // FilesystemChildMain implements narrowly scoped filesystem subprocesses before
-// any GUI/vault initialization. It does not elevate itself. The parent invokes
-// this entrypoint through approved sudo and feeds credentials and data via stdin.
+// any GUI/vault initialization. The entrypoint runs at its current privilege.
 func FilesystemChildMain(args []string, stdin io.Reader, stdout, stderr io.Writer) (bool, int) {
 	if len(args) == 0 || args[0] != FilesystemChildFlag {
 		return false, 0
@@ -60,6 +64,20 @@ func FilesystemChildMain(args []string, stdin io.Reader, stdout, stderr io.Write
 	ctx := context.Background()
 	path := args[3]
 	switch args[1] {
+	case "sync":
+		err = local.SyncPaths(ctx, []string{path})
+	case "version":
+		device, inode, e := local.FileVersion(ctx, path)
+		err = e
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode([2]uint64{device, inode})
+		}
+	case "physical":
+		resolved, e := local.PhysicalPath(ctx, path)
+		err = e
+		if err == nil {
+			err = json.NewEncoder(stdout).Encode(resolved)
+		}
 	case "stat":
 		entry, e := local.Stat(ctx, path)
 		err = e
@@ -121,4 +139,48 @@ func FilesystemChildMain(args []string, stdin io.Reader, stdout, stderr io.Write
 		return fail(err)
 	}
 	return true, 0
+}
+
+// ListInFilesystemChild keeps potentially blocking volume I/O out of the UI
+// process. It returns only after exec has confirmed the child's exit.
+func ListInFilesystemChild(ctx context.Context, directory string) ([]Entry, error) {
+	executable, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	var nonce [32]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return nil, err
+	}
+	marker := fmt.Sprintf("%x", nonce)
+	command := exec.CommandContext(ctx, executable, FilesystemChildFlag, "list", marker, directory)
+	configureFilesystemChild(command)
+	command.Stdin = strings.NewReader("dragfm-fs-v1:" + marker + "\n")
+	command.WaitDelay = time.Second
+	var stdout listingOutput
+	var stderr boundedbuf.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if message := strings.TrimSpace(stderr.String()); message != "" {
+			return nil, errors.New(message)
+		}
+		return nil, err
+	}
+	var entries []Entry
+	if err := json.Unmarshal(stdout.buffer.Bytes(), &entries); err != nil {
+		return nil, fmt.Errorf("读取本机目录结果无效: %w", err)
+	}
+	return entries, nil
+}
+
+type listingOutput struct{ buffer bytes.Buffer }
+
+func (b *listingOutput) Write(p []byte) (int, error) {
+	if len(p) > (16<<20)-b.buffer.Len() {
+		return 0, errors.New("本机目录结果超过 16 MiB")
+	}
+	return b.buffer.Write(p)
 }

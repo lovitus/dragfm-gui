@@ -9,7 +9,7 @@ describe('desktop bridge fails closed', () => {
   })
   it('does not simulate a successful transfer', async () => {
     delete window.go
-    await expect(api.queueCommand('控制机', 'anything')).rejects.toThrow('QueueCommand')
+    await expect(api.queueCommand('控制机', 'anything', 0, '')).rejects.toThrow('QueueCommand')
   })
   it('uses the native snapshot method', async () => {
     const snapshot = vi.fn(async () => [])

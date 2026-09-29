@@ -24,11 +24,11 @@ describe('navigation wins over automatic task refresh', () => {
     let finishNavigation!: (listing: DirectoryListing) => void
     const navigation = new Promise<DirectoryListing>((resolve) => { finishNavigation = resolve })
     list.mockImplementation(async (pane, endpoint, path) => path === '/' && pane === 'left'
-      ? navigation : { pane, endpoint, path, entries: [] })
+      ? navigation : { pane, endpoint, path, connectionID: pane === 'left' ? 1 : 2, entries: [] })
     render(<Workspace initial={initial} onLock={() => {}} />)
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
     fireEvent.keyDown(document.body, { key: 'Backspace' })
-    await waitFor(() => expect(list).toHaveBeenCalledWith('left', '本机', '/'))
+    await waitFor(() => expect(list).toHaveBeenCalledWith('left', '本机', '/', 2))
     act(() => listeners.get('job:update')!({
       id: 'completed-transfer', revision: 1, state: 'succeeded', description: 'copy',
       message: 'done', progress: 1, progressKnown: true, indeterminate: false,
@@ -37,7 +37,7 @@ describe('navigation wins over automatic task refresh', () => {
     // The right pane proves that the completion-refresh timer really fired.
     await waitFor(() => expect(list.mock.calls.filter(([pane]) => pane === 'right')).toHaveLength(2))
     expect(list.mock.calls.filter(([pane, , path]) => pane === 'left' && path === '/source')).toHaveLength(1)
-    await act(async () => { finishNavigation({ pane: 'left', endpoint: '本机', path: '/', entries: [] }); await navigation })
+    await act(async () => { finishNavigation({ pane: 'left', endpoint: '本机', path: '/', connectionID: 1, entries: [] }); await navigation })
     await waitFor(() => expect(screen.getByLabelText('left路径')).toHaveValue('/'))
   })
 })

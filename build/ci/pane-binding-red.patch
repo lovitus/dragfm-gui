@@ -1,0 +1,146 @@
+# One-time hosted negative-control patch for the pane-binding delivery batch.
+# Apply only to a disposable hosted worktree. This is a bounded withdrawal of
+# five fixes, NOT an original historical binary or a complete baseline source.
+# Retains the new RPC signatures, preview fields, initial nonzero connection IDs,
+# queue settings snapshots, lock/generation checks and all original test bodies.
+# Restores early pane publication, missing request ordering/candidate cancellation,
+# missing displayed-ID admission, mutable command cwd, background TOFU context,
+# and the legacy structured route's uncached first-use fingerprint callback.
+# Never apply to the green build or a distributed artifact.
+
+diff --git a/internal/webgui/app.go b/internal/webgui/app.go
+--- a/internal/webgui/app.go
++++ b/internal/webgui/app.go
+@@ -475,17 +475,7 @@ func (a *App) pane(value PaneID) (*paneState, error) {
+ // A displayed connection, not a mutable pane name, authorizes a new action.
+ // submitFor repeats this comparison at queue admission after any preflight I/O.
+ func (a *App) paneForConnection(value PaneID, connection uint64) (*paneState, error) {
+-	if connection == 0 {
+-		return nil, errStaleJobBinding
+-	}
+-	pane, err := a.pane(value)
+-	if err != nil {
+-		return nil, err
+-	}
+-	if pane.connection != connection {
+-		return nil, errStaleJobBinding
+-	}
+-	return pane, nil
++	return a.pane(value)
+ }
+ 
+ func contains(values []string, wanted string) bool {
+diff --git a/internal/webgui/connect.go b/internal/webgui/connect.go
+--- a/internal/webgui/connect.go
++++ b/internal/webgui/connect.go
+@@ -59,14 +59,9 @@ func (a *App) navigatePane(paneID PaneID, name, peerName, directory string, revi
+ 		return DirectoryListing{}, context.Canceled
+ 	}
+ 	navigation := a.navigation[paneID]
+-	if revision != 0 && revision <= navigation.revision {
+-		a.mu.Unlock()
+-		return DirectoryListing{}, errors.New("文件栏导航已被较新的请求替代")
+-	}
+ 	if revision != 0 {
+ 		navigation.revision = revision
+ 	}
+-	previousCancel := navigation.cancel
+ 	a.sequence++
+ 	navigation.ticket, navigation.cancel = a.sequence, nil
+ 	ticket := navigation.ticket
+@@ -97,9 +92,6 @@ func (a *App) navigatePane(paneID PaneID, name, peerName, directory string, revi
+ 		}
+ 	}
+ 	a.mu.Unlock()
+-	if previousCancel != nil {
+-		previousCancel()
+-	}
+ 	published := false
+ 	defer func() {
+ 		a.mu.Lock()
+@@ -137,17 +129,9 @@ func (a *App) navigatePane(paneID PaneID, name, peerName, directory string, revi
+ 	if err != nil {
+ 		return DirectoryListing{}, err
+ 	}
+-	entries, err := state.endpoint.List(ctx, abs)
+-	if err != nil {
+-		return DirectoryListing{}, err
+-	}
+-	model := make([]FileEntryModel, 0, len(entries))
+-	for _, item := range entries {
+-		model = append(model, fileEntryModel(item))
+-	}
+ 	a.mu.Lock()
+ 	previous := a.panes[paneID]
+-	if a.store == nil || a.locking || generation != a.generation || configVersion != a.configVersion || a.navigation[paneID].ticket != ticket || ctx.Err() != nil {
++	if a.store == nil || a.locking || generation != a.generation || configVersion != a.configVersion || ctx.Err() != nil {
+ 		a.mu.Unlock()
+ 		return DirectoryListing{}, context.Canceled
+ 	}
+@@ -182,6 +166,14 @@ func (a *App) navigatePane(paneID PaneID, name, peerName, directory string, revi
+ 			a.mu.Unlock()
+ 		}
+ 	}
++	entries, err := state.endpoint.List(ctx, abs)
++	if err != nil {
++		return DirectoryListing{}, err
++	}
++	model := make([]FileEntryModel, 0, len(entries))
++	for _, item := range entries {
++		model = append(model, fileEntryModel(item))
++	}
+ 	return DirectoryListing{Pane: paneID, Endpoint: name, Path: abs, Entries: model, ConnectionID: snapshot.connection, Warning: snapshot.warning}, nil
+ }
+ 
+@@ -215,7 +207,7 @@ func (a *App) connectRemoteVia(ctx context.Context, name, peerName string, exact
+ 		}
+ 		candidates = []routeCandidate{{route: route, owners: routeOwners(host, len(route.Hops)), temporaryProxy: proxy != nil}}
+ 	} else {
+-		candidates, err = a.routeCandidates(ctx, host, peerName)
++		candidates, err = a.routeCandidates(context.Background(), host, peerName)
+ 	}
+ 	if err != nil {
+ 		return nil, "", err
+@@ -433,21 +425,8 @@ func (a *App) routeForHostContext(ctx context.Context, host config.Host) (connec
+ 	}
+ 	policy := connector.HostKeyPolicy{PinnedSHA256: host.HostFingerprint}
+ 	if host.HostFingerprint == "" {
+-		var confirmMu sync.Mutex
+-		confirmed := ""
+ 		policy.ConfirmNew = func(address, fingerprint string) bool {
+-			confirmMu.Lock()
+-			defer confirmMu.Unlock()
+-			if confirmed != "" {
+-				return confirmed == fingerprint
+-			}
+-			if !confirmFingerprint(-1, address, fingerprint) {
+-				return false
+-			}
+-			// Rekey belongs to the live SSH session, not to the canceled dial
+-			// context. Its already-approved key must not reopen the TOFU prompt.
+-			confirmed = fingerprint
+-			return true
++			return confirmFingerprint(-1, address, fingerprint)
+ 		}
+ 	}
+ 	port := host.Port
+diff --git a/internal/webgui/files.go b/internal/webgui/files.go
+--- a/internal/webgui/files.go
++++ b/internal/webgui/files.go
+@@ -309,14 +309,14 @@ func (a *App) QueueCommand(target, command string, expectedConnection uint64, di
+ 		if err != nil {
+ 			return "", err
+ 		}
+-		selected, name = pane.endpoint, pane.name
++		selected, directory, name = pane.endpoint, pane.path, pane.name
+ 		bound = append(bound, pane)
+ 	case "右栏":
+ 		pane, err := a.paneForConnection(RightPane, expectedConnection)
+ 		if err != nil {
+ 			return "", err
+ 		}
+-		selected, name = pane.endpoint, pane.name
++		selected, directory, name = pane.endpoint, pane.path, pane.name
+ 		bound = append(bound, pane)
+ 	case "控制机":
+ 		selected, name = endpoint.NewLocal(), "控制机"

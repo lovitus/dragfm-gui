@@ -1,0 +1,68 @@
+diff --git b/vendor/github.com/flyssh/flyssh/pkg/connector/connector.go a/vendor/github.com/flyssh/flyssh/pkg/connector/connector.go
+index 39fb336..17f991a 100644
+--- b/vendor/github.com/flyssh/flyssh/pkg/connector/connector.go
++++ a/vendor/github.com/flyssh/flyssh/pkg/connector/connector.go
+@@ -151,63 +151,7 @@ func Dial(ctx context.Context, route Route) (*Chain, error) {
+ 			_ = conn.Close()
+ 			return fail(fmt.Errorf("connector: configure hop %d: %w", index+1, err))
+ 		}
+-		// ClientConfig.Timeout only bounds TCP establishment in ssh.Dial;
+-		// NewClientConn does not use it. Closing this newly owned route also
+-		// interrupts a later hop's channel, whose SetDeadline is unsupported.
+-		handshakeCtx, cancelHandshake := context.WithCancelCause(ctx)
+-		closed := make(chan struct{})
+-		stopClose := context.AfterFunc(handshakeCtx, func() {
+-			if len(chain.Clients) > 0 {
+-				_ = chain.Clients[0].Close()
+-			}
+-			_ = conn.Close()
+-			close(closed)
+-		})
+-		remaining, started := timeout, time.Now()
+-		timer := time.AfterFunc(remaining, func() { cancelHandshake(context.DeadlineExceeded) })
+-		if hop.HostKey.ConfirmNew != nil {
+-			// A person reading a fingerprint is not a stalled SSH peer. Pause
+-			// only the network budget; the caller's cancellation stays active.
+-			// UI callbacks must observe their owning context while awaiting input.
+-			confirm := config.HostKeyCallback
+-			checkedHostKey := false // SSH serializes these calls in its KEX loop.
+-			config.HostKeyCallback = func(host string, remote net.Addr, key ssh.PublicKey) error {
+-				// Later rekeys still validate the key, but must not reuse the
+-				// completed dial's stopped timer or cancelled context.
+-				if checkedHostKey {
+-					return confirm(host, remote, key)
+-				}
+-				checkedHostKey = true
+-				if !timer.Stop() {
+-					cancelHandshake(context.DeadlineExceeded)
+-					return context.Cause(handshakeCtx)
+-				}
+-				remaining -= time.Since(started)
+-				if remaining <= 0 {
+-					cancelHandshake(context.DeadlineExceeded)
+-					return context.Cause(handshakeCtx)
+-				}
+-				if handshakeCtx.Err() != nil {
+-					return context.Cause(handshakeCtx)
+-				}
+-				err := confirm(host, remote, key)
+-				if handshakeCtx.Err() != nil {
+-					return errors.Join(context.Cause(handshakeCtx), err)
+-				}
+-				started = time.Now()
+-				timer.Reset(remaining)
+-				return err
+-			}
+-		}
+ 		sshConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
+-		if !timer.Stop() {
+-			cancelHandshake(context.DeadlineExceeded)
+-		}
+-		if !stopClose() {
+-			<-closed
+-		}
+-		err = errors.Join(context.Cause(handshakeCtx), err)
+-		cancelHandshake(nil) // The watcher is detached before exposing the session.
+ 		closeAuthentication()
+ 		if err != nil {
+ 			_ = conn.Close()
