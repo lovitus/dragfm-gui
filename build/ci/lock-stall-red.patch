@@ -1,0 +1,22 @@
+# One-time hosted negative control; apply only to a disposable worktree.
+# Withdraw only the asynchronous PTY close that lets Lock service its shared
+# deadline. Retain RPCs, identity checks, prompt withdrawal, timeout errors,
+# first-socket SSH teardown, persistent PTY errors, and the unchanged test.
+# This reinstates the observed synchronous-close wait, not an original binary.
+# Expected leaf: TestLockCompletesWithStalledRemotePTYCleanup
+# Expected marker, only after a real PTY/startup file and held return bytes:
+# lock-pty-cleanup-budget-ignored: observed remote PTY cleanup prevented Lock from completing
+# A fixture/setup failure or package timeout is not an accepted old-side red.
+
+diff --git a/internal/webgui/app.go b/internal/webgui/app.go
+--- a/internal/webgui/app.go
++++ b/internal/webgui/app.go
+@@ -293,7 +293,7 @@ func (a *App) Lock() error {
+ 	terminalResults := make(chan error, len(terminals))
+ 	for _, session := range terminals {
+ 		session.cancel()
+-		go func() { terminalResults <- session.pty.Close() }()
++		terminalResults <- session.pty.Close()
+ 	}
+ 	endpointResults := make(chan error, len(endpoints))
+ 	closingEndpoints, endpointsPending := false, 0

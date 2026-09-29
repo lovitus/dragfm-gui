@@ -18,7 +18,7 @@ it('preserves a new selection made while a completion refresh is pending', async
   let finishRefresh!: (listing: DirectoryListing) => void
   const refreshing = new Promise<DirectoryListing>((resolve) => { finishRefresh = resolve })
   let leftCalls = 0
-  list.mockImplementation(async (pane, endpoint, path) => pane === 'left' && ++leftCalls > 1 ? refreshing : { pane, endpoint, path, entries: pane === 'left' ? entries : [] })
+  list.mockImplementation(async (pane, endpoint, path) => pane === 'left' && ++leftCalls > 1 ? refreshing : { pane, endpoint, path, connectionID: pane === 'left' ? 1 : 2, entries: pane === 'left' ? entries : [] })
   render(<Workspace initial={initial} onLock={() => {}} />)
   const first = (await screen.findByText('first.txt')).closest('.file-row')!
   fireEvent.click(first)
@@ -28,7 +28,7 @@ it('preserves a new selection made while a completion refresh is pending', async
   expect(first).toHaveClass('selected')
   const second = screen.getByText('second.txt').closest('.file-row')!
   fireEvent.click(second)
-  await act(async () => { finishRefresh({ pane: 'left', endpoint: '本机', path: '/source', entries }); await refreshing })
+  await act(async () => { finishRefresh({ pane: 'left', endpoint: '本机', path: '/source', connectionID: 1, entries }); await refreshing })
   expect(screen.getByText('second.txt').closest('.file-row')).toHaveClass('selected')
   expect(screen.getByText('first.txt').closest('.file-row')).not.toHaveClass('selected')
 })
