@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,10 +31,55 @@ type integrationSSHServer struct {
 	listener net.Listener
 	config   *ssh.ServerConfig
 	sftp     bool
+	shell    string
 	wg       sync.WaitGroup
+	// Deliberately accepting INIT without VERSION exercises client setup,
+	// not an already-established SFTP request or a subsystem rejection.
+	stallSFTPInit    atomic.Bool
+	sftpInitSeen     chan struct{}
+	sftpInitRelease  chan struct{}
+	observeExecClose atomic.Bool
+	execClosed       chan struct{}
+	stallHandshake   atomic.Int32
+	handshakeSeen    chan string
+	handshakeRelease chan struct{}
+	handshakeOnce    sync.Once
+	forwardTCP       atomic.Bool
+	rekeyThreshold   atomic.Uint64
+}
+
+func TestRemoteIdentityUsesTheAuthenticatedFinalHop(t *testing.T) {
+	for _, policy := range []string{"pinned", "confirmed"} {
+		t.Run(policy, func(t *testing.T) {
+			_, route := startIntegrationSSHServer(t, true)
+			want := route.Hops[0].HostKey.PinnedSHA256
+			if policy == "confirmed" {
+				route.Hops[0].HostKey = connector.HostKeyPolicy{ConfirmNew: func(_ string, key string) bool { return key == want }}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			remote, err := DialSSH(ctx, "identity-fixture", "unverified-display-fingerprint", route)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer remote.Close()
+			identity, err := remote.Identity(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if identity.Fingerprint != want {
+				t.Fatalf("endpoint identity did not retain the authenticated final-hop key: %q", identity.Fingerprint)
+			}
+		})
+	}
 }
 
 func startIntegrationSSHServer(t *testing.T, enableSFTP bool) (*integrationSSHServer, connector.Route) {
+	t.Helper()
+	return startIntegrationSSHServerWithShell(t, enableSFTP, "")
+}
+
+func startIntegrationSSHServerWithShell(t *testing.T, enableSFTP bool, shell string) (*integrationSSHServer, connector.Route) {
 	t.Helper()
 	_, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -63,10 +109,14 @@ func startIntegrationSSHServer(t *testing.T, enableSFTP bool) (*integrationSSHSe
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &integrationSSHServer{listener: listener, config: serverConfig, sftp: enableSFTP}
+	server := &integrationSSHServer{listener: listener, config: serverConfig, sftp: enableSFTP, shell: shell,
+		sftpInitSeen: make(chan struct{}, 1), sftpInitRelease: make(chan struct{}), execClosed: make(chan struct{}, 1),
+		handshakeSeen: make(chan string, 1), handshakeRelease: make(chan struct{})}
 	server.wg.Add(1)
 	go server.serve()
 	t.Cleanup(func() {
+		close(server.sftpInitRelease)
+		server.releaseHandshakes()
 		_ = listener.Close()
 		server.wg.Wait()
 	})
@@ -89,7 +139,13 @@ func (s *integrationSSHServer) serve() {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			serverConnection, channels, requests, err := ssh.NewServerConn(connection, s.config)
+			if stage := s.stallHandshake.Load(); stage != 0 {
+				s.holdHandshake(connection, stage)
+				return
+			}
+			serverConfig := *s.config
+			serverConfig.RekeyThreshold = s.rekeyThreshold.Load()
+			serverConnection, channels, requests, err := ssh.NewServerConn(connection, &serverConfig)
 			if err != nil {
 				_ = connection.Close()
 				return
@@ -97,6 +153,14 @@ func (s *integrationSSHServer) serve() {
 			defer serverConnection.Close()
 			go ssh.DiscardRequests(requests)
 			for incoming := range channels {
+				if incoming.ChannelType() == "direct-tcpip" && s.forwardTCP.Load() {
+					s.wg.Add(1)
+					go func() {
+						defer s.wg.Done()
+						forwardHandshakeFixture(incoming)
+					}()
+					continue
+				}
 				if incoming.ChannelType() != "session" {
 					_ = incoming.Reject(ssh.UnknownChannelType, "unsupported channel")
 					continue
@@ -131,6 +195,16 @@ func (s *integrationSSHServer) handleSession(channel ssh.Channel, requests <-cha
 				continue
 			}
 			_ = request.Reply(true, nil)
+			if s.stallSFTPInit.Load() {
+				// Standard SFTP INIT is length(4), type(1), version(4).
+				var init [9]byte
+				if _, err := io.ReadFull(channel, init[:]); err != nil || init[4] != 1 {
+					return
+				}
+				s.sftpInitSeen <- struct{}{}
+				<-s.sftpInitRelease
+				return
+			}
 			server, err := sftp.NewServer(channel)
 			if err == nil {
 				err = server.Serve()
@@ -140,10 +214,19 @@ func (s *integrationSSHServer) handleSession(channel ssh.Channel, requests <-cha
 		case "exec":
 			_ = request.Reply(true, nil)
 			command := parseSSHString(request.Payload)
-			status := runIntegrationSSHCommand(channel, command, ptyRequested)
+			status := runIntegrationSSHCommand(channel, command, ptyRequested, s.shell)
 			var payload [4]byte
 			binary.BigEndian.PutUint32(payload[:], uint32(status))
 			_, _ = channel.SendRequest("exit-status", false, payload[:])
+			if s.observeExecClose.Load() {
+				// Observe the client's actual channel-close acknowledgement.
+				// The test can now call its reader.Close after the SSH channel
+				// has certainly closed, without sleeps or protocol substitutes.
+				_ = channel.Close()
+				for range requests {
+				}
+				s.execClosed <- struct{}{}
+			}
 			return
 		default:
 			_ = request.Reply(false, nil)
@@ -162,9 +245,13 @@ func parseSSHString(payload []byte) string {
 	return string(payload[4 : 4+size])
 }
 
-func runIntegrationSSHCommand(channel ssh.Channel, command string, usePTY bool) int {
-	cmd := exec.Command("/bin/sh", "-c", command)
-	cmd.Env = append(os.Environ(), "SHELL=/bin/bash", "TERM=xterm-256color")
+func runIntegrationSSHCommand(channel ssh.Channel, command string, usePTY bool, shell string) int {
+	environmentShell := shell
+	if shell == "" {
+		shell, environmentShell = "/bin/sh", "/bin/bash"
+	}
+	cmd := exec.Command(shell, "-c", command)
+	cmd.Env = append(os.Environ(), "SHELL="+environmentShell, "TERM=xterm-256color")
 	if !usePTY {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = channel, channel, channel.Stderr()
 		if err := cmd.Run(); err != nil {
@@ -183,13 +270,24 @@ func runIntegrationSSHCommand(channel ssh.Channel, command string, usePTY bool) 
 		_, _ = io.Copy(file, channel)
 		_ = cmd.Process.Signal(os.Interrupt)
 	}()
-	go func() { _, _ = io.Copy(channel, file) }()
+	drained := make(chan struct{})
+	go func() { _, _ = io.Copy(channel, file); close(drained) }()
 	waited := make(chan error, 1)
 	go func() { waited <- cmd.Wait() }()
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
 	select {
 	case err = <-waited:
-	case <-time.After(3 * time.Second):
+	case <-deadline.C:
 		_ = cmd.Process.Kill()
+		_ = file.Close()
+		return 255
+	}
+	// Normal process exit can precede delivery of the final PTY bytes. Drain
+	// before closing the master/channel, within the same original deadline.
+	select {
+	case <-drained:
+	case <-deadline.C:
 		_ = file.Close()
 		return 255
 	}
@@ -222,12 +320,43 @@ func TestRemoteSFTPAndSafePOSIXFallback(t *testing.T) {
 			if err := os.Symlink("name with spaces", filepath.Join(root, "link")); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.WriteFile(filepath.Join(root, ".hidden"), []byte("hidden"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(root, "a-old-dir"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			for index, name := range []string{"a-old-dir", "name with spaces", ".hidden"} {
+				modified := time.Unix(1700000000+int64(index), 123456789)
+				if err := os.Chtimes(filepath.Join(root, name), modified, modified); err != nil {
+					t.Fatal(err)
+				}
+			}
 			entries, err := remote.List(context.Background(), root)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(entries) != 2 || entries[0].Name != "link" || entries[0].LinkTarget != "name with spaces" || entries[1].Name != "name with spaces" {
+			if len(entries) != 4 || entries[0].Name != "link" || entries[0].LinkTarget != "name with spaces" || entries[1].Name != ".hidden" || entries[2].Name != "name with spaces" || entries[3].Name != "a-old-dir" {
 				t.Fatalf("unexpected entries: %#v", entries)
+			}
+			for _, entry := range entries {
+				actual, err := localEntry(entry.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !entry.OwnerKnown || entry.UID != actual.UID || entry.GID != actual.GID {
+					t.Fatal("directory entry lost actual UID/GID")
+				}
+				stated, err := remote.Stat(context.Background(), entry.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !stated.OwnerKnown || stated.UID != actual.UID || stated.GID != actual.GID {
+					t.Fatal("Stat lost actual UID/GID")
+				}
+				if !enabled && (!entry.Modified.Equal(actual.Modified) || !stated.Modified.Equal(actual.Modified)) {
+					t.Fatal("POSIX listing rounded the filesystem timestamp")
+				}
 			}
 			if enabled && remote.SFTPError() != nil {
 				t.Fatalf("SFTP unexpectedly unavailable: %v", remote.SFTPError())

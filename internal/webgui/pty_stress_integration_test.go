@@ -34,6 +34,8 @@ func TestHostedReviewedPTYEditingAndPromptStress(t *testing.T) {
 	prompts := make(chan terminalCWDModel, 128)
 	var outputMu sync.Mutex
 	var output strings.Builder
+	identity := make(chan bool, 1)
+	var identityOnce sync.Once
 	app.mu.Lock()
 	app.document.Keys, app.document.Hosts = document.Keys, document.Hosts
 	app.eventSink = func(name string, value any) {
@@ -45,13 +47,18 @@ func TestHostedReviewedPTYEditingAndPromptStress(t *testing.T) {
 			if err != nil { t.Error(err); return }
 			outputMu.Lock()
 			if output.Len() < 128<<10 { _, _ = output.Write(data) }
+			if strings.Contains(output.String(), "\r\nDRAGFM_LOGIN_IDENTITY_OK\r\n") {
+				identityOnce.Do(func() { identity <- true })
+			} else if strings.Contains(output.String(), "\r\nDRAGFM_LOGIN_IDENTITY_WRONG\r\n") {
+				identityOnce.Do(func() { identity <- false })
+			}
 			outputMu.Unlock()
 		}
 	}
 	app.mu.Unlock()
-	if _, err := app.ChangeEndpoint(LeftPane, source.Name(), "本机"); err != nil { t.Fatal(err) }
-	if _, err := app.List(LeftPane, source.Name(), root); err != nil { t.Fatal(err) }
-	id, err := app.StartTerminal(LeftPane, root, 24, 100)
+	if _, err := app.ChangeEndpoint(LeftPane, source.Name(), "本机", 0); err != nil { t.Fatal(err) }
+	if _, err := app.List(LeftPane, source.Name(), root, 0); err != nil { t.Fatal(err) }
+	id, err := app.StartTerminal(LeftPane, root, 24, 100, testPaneConnection(t, app, LeftPane))
 	if err != nil { t.Fatal(err) }
 	if err := app.TerminalReady(id); err != nil { t.Fatal(err) }
 	var sequence uint64
@@ -71,6 +78,18 @@ func TestHostedReviewedPTYEditingAndPromptStress(t *testing.T) {
 		}
 	}
 	prompt(root)
+	if err := app.TerminalInput(id, "if shopt -q login_shell && [[ $- == *i* ]] && [[ ! -o posix ]]; then printf '\\n%s%s\\n' DRAGFM_ LOGIN_IDENTITY_OK; else printf '\\n%s%s\\n' DRAGFM_ LOGIN_IDENTITY_WRONG; fi\r"); err != nil { t.Fatal(err) }
+	prompt(root)
+	// cwd and rendered output have independent delivery paths; the prompt
+	// alone does not prove the 16ms terminal-data buffer has been flushed.
+	select {
+	case loginIdentity := <-identity:
+		if !loginIdentity { t.Fatal("BASH_LOGIN_IDENTITY_MISMATCH: actual OpenSSH terminal is not interactive non-POSIX login Bash") }
+	case <-time.After(5*time.Second):
+		t.Fatal("actual OpenSSH login identity record was not delivered")
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	for iteration := 0; iteration < 20; iteration++ {
 		directory := directories[iteration%len(directories)]
 		if err := app.TerminalChangeDirectory(id, directory); err != nil { t.Fatalf("cd %d: %v", iteration, err) }
@@ -79,7 +98,7 @@ func TestHostedReviewedPTYEditingAndPromptStress(t *testing.T) {
 		command := "printf '%s\\n' " + shellQuote(name) + "; : > " + shellQuote(source.Join(directory, name)) + "\r"
 		if err := app.TerminalInput(id, command); err != nil { t.Fatal(err) }
 		prompt(directory)
-		listing, err := app.List(LeftPane, source.Name(), directory)
+		listing, err := app.List(LeftPane, source.Name(), directory, 0)
 		if err != nil { t.Fatal(err) }
 		found := false
 		for _, entry := range listing.Entries { found = found || entry.Name == name }

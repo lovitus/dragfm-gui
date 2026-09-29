@@ -1,0 +1,164 @@
+# Temporary hosted control: withdraw masking, obsolete-challenge and terminal-refusal fixes.
+# Keep the current RPC signatures, navigation callback arguments and tests.
+diff --git a/frontend/src/components/TerminalPane.tsx b/frontend/src/components/TerminalPane.tsx
+--- a/frontend/src/components/TerminalPane.tsx
++++ b/frontend/src/components/TerminalPane.tsx
+@@ -36,7 +36,6 @@
+     let session = ''
+     let shellPath: string | undefined
+     let cwdSequence = 0
+-    let promptRevision = 0
+     let requestID = 0
+     let pendingNavigation: { id: number; path: string } | undefined
+     let reconcilePrompt = false
+@@ -74,13 +73,12 @@
+         return
+       }
+       const id = ++requestID
+-      const beforePrompt = promptRevision
+       pendingNavigation = { id, path: directory }
+       reconcilePrompt = false
+       void api.terminalChangeDirectory(session, directory).catch((reason) => {
+         // A previous request must not clear a newer navigation's gate, even
+         // when its rejected RPC arrives after the newer cd acknowledgement.
++        if (disposed) return
+-        if (disposed || pendingNavigation?.id !== id || displayedPath.current !== directory) return
+         pendingNavigation = undefined
+         // A newer List owns the gate as soon as it starts, even though its
+         // path has not rendered yet. Only this request's owner may release it.
+@@ -91,10 +89,6 @@
+         // Wails may deliver the resumed prompt before the rejected RPC.
+         // Reconcile that already-observed prompt instead of needing another
+         // command just to refresh the file pane.
+-        if (promptRevision > beforePrompt && shellPath !== undefined) {
+-          reconcilePrompt = false
+-          if (onCWDRef.current(shellPath, navigation) !== false) initialPath.current = shellPath
+-        }
+       })
+     }
+     changeDirectoryRef.current = changeDirectory
+@@ -118,7 +112,6 @@
+           if (event.sequence <= cwdSequence) return
+           cwdSequence = event.sequence
+         }
+-        promptRevision++
+         const firstPrompt = shellPath === undefined
+         const unchanged = shellPath === event.path
+         shellPath = event.path
+@@ -136,7 +129,7 @@
+         // After a refusal, the first fresh prompt is authoritative even when
+         // the shell stayed in its old directory. No cd is queued into an editor
+         // or running program; its next prompt restores the file-pane location.
++        if (unchanged && event.path !== displayedPath.current) { if (reconcilePrompt) reconcilePrompt = false; return }
+-        if (unchanged && event.path !== displayedPath.current && !reconcilePrompt && pendingNavigation !== undefined) return
+         const navigation = reconcilePrompt ? recoveryNavigation : undefined
+         reconcilePrompt = false
+         // Avoid echoing a genuine shell-originated cd back into the PTY.
+diff --git b/frontend/src/App.tsx a/frontend/src/App.tsx
+index da124d7..22425c7 100644
+--- b/frontend/src/App.tsx
++++ a/frontend/src/App.tsx
+@@ -1,4 +1,4 @@
+-import { useEffect, useRef, useState } from 'react'
++import { useEffect, useState } from 'react'
+ import { api, onEvent } from './api'
+ import type { Bootstrap, Challenge, VaultStatus } from './types'
+ import Unlock from './components/Unlock'
+@@ -12,9 +12,6 @@ export default function App() {
+   const [error, setError] = useState('')
+   const [challenges, setChallenges] = useState<Challenge[]>([])
+   const challenge = challenges[0]
+-  const currentChallenge = useRef(challenge?.id)
+-  currentChallenge.current = challenge?.id
+-  const closedChallenges = useRef(new Set<string>())
+   const [challengeValue, setChallengeValue] = useState('')
+   const [challengeSave, setChallengeSave] = useState(false)
+   const [challengeBusy, setChallengeBusy] = useState(false)
+@@ -31,21 +28,14 @@ export default function App() {
+       }
+     }).catch((reason) => { if (!disposed) setError(String(reason)) })
+     const stopChallenge = onEvent('challenge', (next) => {
+-      // Cancellation/Lock can race an already-started backend emit. A
+-      // withdrawn ID stays invalid even if its original event arrives late.
+-      if (closedChallenges.current.has(next.id)) return
+       setChallenges((queue) => queue.some((item) => item.id === next.id) ? queue : [...queue, next])
+     })
+-    const stopClosed = onEvent('challenge:closed', ({ id }) => {
+-      closedChallenges.current.add(id)
+-      setChallenges((queue) => queue.filter((item) => item.id !== id))
+-    })
+     const stopLock = onEvent('locked', () => { setChallenges([]); setBootstrap(null) })
+-    return () => { disposed = true; stopChallenge(); stopClosed(); stopLock() }
++    return () => { disposed = true; stopChallenge(); stopLock() }
+   }, [])
+ 
+   useEffect(() => {
+-    setChallengeValue(''); setChallengeSave(false); setChallengeError(''); setChallengeBusy(false)
++    setChallengeValue(''); setChallengeSave(false); setChallengeError('')
+   }, [challenge?.id])
+ 
+   const run = async (operation: () => Promise<Bootstrap>) => {
+@@ -71,8 +61,8 @@ export default function App() {
+       if (skip) await api.skipChallenge(challenge.id)
+       else await api.resolveChallenge(challenge.id, accepted, challengeValue, challengeSave)
+       setChallenges((queue) => queue.filter((item) => item.id !== challenge.id))
+-    } catch (reason) { if (currentChallenge.current === challenge.id) setChallengeError(String(reason)) }
+-    finally { if (currentChallenge.current === challenge.id) setChallengeBusy(false) }
++    } catch (reason) { setChallengeError(String(reason)) }
++    finally { setChallengeBusy(false) }
+   }
+ 
+   if (!status) return <div className="app-loading"><span className="logo">df</span><p>{error || '正在加载安全工作区…'}</p></div>
+diff --git b/frontend/src/components/ConfigEditor.tsx a/frontend/src/components/ConfigEditor.tsx
+index 7ecef71..07d5a6a 100644
+--- b/frontend/src/components/ConfigEditor.tsx
++++ a/frontend/src/components/ConfigEditor.tsx
+@@ -24,6 +24,7 @@ export function secretRanges(document: string): SecretRange[] {
+   const ranges: SecretRange[] = []
+   let maskMetadataValue = false
+   let socksSection = false
++  const inline = /:(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s@]+)@/g
+   let offset = 0
+   for (const text of document.split('\n')) {
+     const trimmed = text.trim()
+@@ -46,35 +47,16 @@ export function secretRanges(document: string): SecretRange[] {
+       maskMetadataValue = false
+     } else if (socksSection) {
+       // Shorthand passwords may contain literal @, %, # and colons. The
+-      // final @ separates the address. SSH token quoting does not apply here.
++      // final @ separates the address; the SSH-oriented regex stops too early.
+       const start = text.indexOf('socks5://')
+       const colon = text.indexOf(':', start >= 0 ? start + 'socks5://'.length : 0)
+       const at = text.lastIndexOf('@')
+       if (colon >= 0 && at > colon) ranges.push({ from: offset + colon + 1, to: offset + at })
+     } else {
+-      // Match FlySSH's argument boundaries and its last unquoted/unescaped @.
+-      // An earlier @ (including \@) is part of the password, not its end.
+-      let start = 0, colon = -1, at = -1, quote = '', escaped = false, keySlot = false
+-      for (let index = 0; index <= text.length; index++) {
+-        const char = text[index]
+-        if (index === text.length || (!quote && !escaped && /\s/u.test(char))) {
+-          const argument = text.slice(start, index)
+-          if (argument) {
+-            if (keySlot) keySlot = false
+-            else if (argument === '--keys') keySlot = true
+-            else if (!argument.startsWith('-') && colon >= start && at > colon + 1) {
+-              ranges.push({ from: offset + colon + 1, to: offset + at })
+-            }
+-          }
+-          start = index + 1; colon = -1; at = -1
+-          continue
+-        }
+-        if (escaped) { escaped = false; continue }
+-        if (char === '\\') { escaped = true; continue }
+-        if (quote) { if (char === quote) quote = ''; continue }
+-        if (char === '"' || char === "'") { quote = char; continue }
+-        if (char === ':' && colon < 0) colon = index
+-        if (char === '@') at = index
++      inline.lastIndex = 0
++      let match: RegExpExecArray | null
++      while ((match = inline.exec(text)) !== null) {
++        ranges.push({ from: offset + match.index + 1, to: offset + match.index + match[0].length - 1 })
+       }
+     }
+     offset += text.length + 1
