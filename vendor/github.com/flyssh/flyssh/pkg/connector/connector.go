@@ -46,9 +46,12 @@ type Hop struct {
 }
 
 type Credentials struct {
-	UseAgent    bool
-	Password    string
-	PrivateKeys []PrivateKey
+	UseAgent bool
+	// AgentTimeout optionally bounds a noninteractive initiating helper's
+	// agent connection and signing. Zero preserves the CLI's existing policy.
+	AgentTimeout time.Duration
+	Password     string
+	PrivateKeys  []PrivateKey
 }
 
 type PrivateKey struct {
@@ -89,7 +92,10 @@ func (c *Chain) Close() error {
 		return nil
 	}
 	var joined error
-	for i := len(c.Clients) - 1; i >= 0; i-- {
+	// The first client owns the socket. Close it before nested channels:
+	// channel.Close can otherwise wait on an upstream write or key exchange,
+	// preventing cancellation from ever reaching the underlying TCP socket.
+	for i := 0; i < len(c.Clients); i++ {
 		joined = errors.Join(joined, c.Clients[i].Close())
 	}
 	return joined
@@ -148,7 +154,63 @@ func Dial(ctx context.Context, route Route) (*Chain, error) {
 			_ = conn.Close()
 			return fail(fmt.Errorf("connector: configure hop %d: %w", index+1, err))
 		}
+		// ClientConfig.Timeout only bounds TCP establishment in ssh.Dial;
+		// NewClientConn does not use it. Closing this newly owned route also
+		// interrupts a later hop's channel, whose SetDeadline is unsupported.
+		handshakeCtx, cancelHandshake := context.WithCancelCause(ctx)
+		closed := make(chan struct{})
+		stopClose := context.AfterFunc(handshakeCtx, func() {
+			if len(chain.Clients) > 0 {
+				_ = chain.Clients[0].Close()
+			}
+			_ = conn.Close()
+			close(closed)
+		})
+		remaining, started := timeout, time.Now()
+		timer := time.AfterFunc(remaining, func() { cancelHandshake(context.DeadlineExceeded) })
+		if hop.HostKey.ConfirmNew != nil {
+			// A person reading a fingerprint is not a stalled SSH peer. Pause
+			// only the network budget; the caller's cancellation stays active.
+			// UI callbacks must observe their owning context while awaiting input.
+			confirm := config.HostKeyCallback
+			checkedHostKey := false // SSH serializes these calls in its KEX loop.
+			config.HostKeyCallback = func(host string, remote net.Addr, key ssh.PublicKey) error {
+				// Later rekeys still validate the key, but must not reuse the
+				// completed dial's stopped timer or cancelled context.
+				if checkedHostKey {
+					return confirm(host, remote, key)
+				}
+				checkedHostKey = true
+				if !timer.Stop() {
+					cancelHandshake(context.DeadlineExceeded)
+					return context.Cause(handshakeCtx)
+				}
+				remaining -= time.Since(started)
+				if remaining <= 0 {
+					cancelHandshake(context.DeadlineExceeded)
+					return context.Cause(handshakeCtx)
+				}
+				if handshakeCtx.Err() != nil {
+					return context.Cause(handshakeCtx)
+				}
+				err := confirm(host, remote, key)
+				if handshakeCtx.Err() != nil {
+					return errors.Join(context.Cause(handshakeCtx), err)
+				}
+				started = time.Now()
+				timer.Reset(remaining)
+				return err
+			}
+		}
 		sshConn, chans, reqs, err := ssh.NewClientConn(conn, address, config)
+		if !timer.Stop() {
+			cancelHandshake(context.DeadlineExceeded)
+		}
+		if !stopClose() {
+			<-closed
+		}
+		err = errors.Join(context.Cause(handshakeCtx), err)
+		cancelHandshake(nil) // The watcher is detached before exposing the session.
 		closeAuthentication()
 		if err != nil {
 			_ = conn.Close()
@@ -254,7 +316,10 @@ func authMethods(credentials Credentials) ([]ssh.AuthMethod, func(), error) {
 	}
 	if credentials.UseAgent {
 		if socket := os.Getenv("SSH_AUTH_SOCK"); socket != "" {
-			if conn, err := net.Dial("unix", socket); err == nil {
+			if conn, err := net.DialTimeout("unix", socket, credentials.AgentTimeout); err == nil {
+				if credentials.AgentTimeout > 0 {
+					_ = conn.SetDeadline(time.Now().Add(credentials.AgentTimeout))
+				}
 				agentSigners, signerErr := agent.NewClient(conn).Signers()
 				if signerErr == nil && len(agentSigners) > 0 {
 					// One publickey method must contain every candidate. Go's SSH

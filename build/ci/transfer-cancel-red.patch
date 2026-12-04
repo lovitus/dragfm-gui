@@ -1,0 +1,46 @@
+# One-time hosted control. Withdraw only QueueTransfer's owned connections.
+# Keep real SSH/SFTP/PTY, exact payload request gates, queue bindings and all
+# cancellation/cleanup protections. Compile/setup/deadline errors are not red.
+# Both remote-read and remote-write must reach SFTP_CANCEL_CLOSED_WORKSPACE.
+
+diff --git a/internal/webgui/files.go b/internal/webgui/files.go
+--- a/internal/webgui/files.go
++++ b/internal/webgui/files.go
+@@ -124,28 +124,6 @@ func (a *App) QueueTransfer(request TransferRequest) (string, error) {
+ 	}
+ 	description := fmt.Sprintf("%s · %s:%s → %s:%s", verb, source.name, request.SourcePath, destination.name, request.TargetPath)
+ 	return a.submitFor(source.generation, jobs.Job{Description: description, Run: func(ctx context.Context, emit func(jobs.Update)) (retErr error) {
+-		jobSource, jobDestination := source.endpoint, destination.endpoint
+-		for _, side := range []struct {
+-			label string
+-			view  *endpoint.Endpoint
+-		}{{"源端", &jobSource}, {"目标端", &jobDestination}} {
+-			if remote, ok := (*side.view).(*endpoint.Remote); ok {
+-				// In-flight SFTP cancellation must close its transport. Own both
+-				// sides before preflight, not just the final relay, so browsing,
+-				// the persistent PTY and already-pending jobs remain independent.
+-				// Fork retains the admitted route and pins, not edited settings.
+-				owned, err := remote.Fork(ctx)
+-				if err != nil {
+-					return fmt.Errorf("建立%s传输专用 SSH 连接: %w", side.label, err)
+-				}
+-				defer func() {
+-					if err := owned.Close(); err != nil {
+-						retErr = errors.Join(retErr, fmt.Errorf("清理%s传输专用 SSH 连接: %w", side.label, err))
+-					}
+-				}()
+-				*side.view = owned
+-			}
+-		}
+ 		var knownBytes int64
+ 		var knownFiles int
+ 		var statusMu sync.Mutex
+@@ -171,7 +149,7 @@ func (a *App) QueueTransfer(request TransferRequest) (string, error) {
+ 			// measured percentage or the active copy/verification phase.
+ 			emit(jobs.Update{Message: fmt.Sprintf("远端活性 · %s · 已测量 %d 通道 I/O bytes（可能含协议开销，非文件完成百分比）", stage, wireBytes)})
+ 		})
+-		operation := transfer.Operation{Source: jobSource, Destination: jobDestination, SourcePath: request.SourcePath, TargetPath: request.TargetPath, Move: request.Move, Overwrite: request.Overwrite, Progress: func(progress transfer.Progress) {
++		operation := transfer.Operation{Source: source.endpoint, Destination: destination.endpoint, SourcePath: request.SourcePath, TargetPath: request.TargetPath, Move: request.Move, Overwrite: request.Overwrite, Progress: func(progress transfer.Progress) {
+ 			statusMu.Lock()
+ 			defer statusMu.Unlock()
+ 			bytesTotal, filesTotal := progress.BytesTotal, progress.FilesTotal
