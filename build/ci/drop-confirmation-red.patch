@@ -1,0 +1,10 @@
+diff --git a/frontend/src/components/Workspace.tsx b/frontend/src/components/Workspace.tsx
+--- a/frontend/src/components/Workspace.tsx
++++ b/frontend/src/components/Workspace.tsx
+@@ -400,6 +400,5 @@
+           <div className="choice-grid">
+             <button className="choice-button" onClick={() => void transfer(false)}><Icon name="copy" /><strong>{dropPreview.conflict ? '复制并覆盖' : '复制'}</strong><span>保留源项目</span></button>
+             <button className="choice-button warning" onClick={() => void transfer(true)}><Icon name="move" /><strong>{dropPreview.conflict ? '移动并覆盖' : '移动'}</strong><span>校验后删除源</span></button>
+-            <button className="choice-button" type="button" onClick={() => setDropPreview(null)}><Icon name="close" /><strong>取消</strong><span>不加入队列</span></button>
+           </div>
+         </div>

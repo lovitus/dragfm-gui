@@ -1,0 +1,12 @@
+diff --git a/frontend/src/components/TerminalPane.tsx b/frontend/src/components/TerminalPane.tsx
+--- a/frontend/src/components/TerminalPane.tsx
++++ b/frontend/src/components/TerminalPane.tsx
+@@ -136,7 +136,7 @@
+         // After a refusal, the first fresh prompt is authoritative even when
+         // the shell stayed in its old directory. No cd is queued into an editor
+         // or running program; its next prompt restores the file-pane location.
++        if (unchanged && event.path !== displayedPath.current) { if (reconcilePrompt) reconcilePrompt = false; return }
+-        if (unchanged && event.path !== displayedPath.current && !reconcilePrompt && pendingNavigation !== undefined) return
+         const navigation = reconcilePrompt ? recoveryNavigation : undefined
+         reconcilePrompt = false
+         // Avoid echoing a genuine shell-originated cd back into the PTY.

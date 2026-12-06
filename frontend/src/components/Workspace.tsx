@@ -4,7 +4,7 @@ import { CWDGate } from '../cwdGate'
 import { isFinished, mergeJobUpdates } from '../jobState'
 import type { Bootstrap, DirectoryListing, DropPreview, FileEntry, HistoryEntry, JobUpdate, PaneID } from '../types'
 import type { PaneModel } from './FilePane'
-import FilePane, { isEditingTarget, parentPath } from './FilePane'
+import FilePane, { isEditingTarget, parentPath, paneReady } from './FilePane'
 import TaskPane from './TaskPane'
 import ConfigEditor from './ConfigEditor'
 import Icon from './Icon'
@@ -48,16 +48,41 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
   const revisions = useRef<Record<PaneID, number>>({ left: 0, right: 0 })
   const cwdGates = useRef({ left: new CWDGate(), right: new CWDGate() })
   const listingInFlight = useRef<Record<PaneID, boolean>>({ left: false, right: false })
+  const switching = useRef<Record<PaneID, boolean>>({ left: false, right: false })
+  const latestShellCWD = useRef<Partial<Record<PaneID, { connectionID: number; path: string }>>>({})
   const [jobs, setJobs] = useState<JobUpdate[]>([])
   const [activity, setActivity] = useState<JobUpdate[]>([])
   const [drag, setDrag] = useState<DragState | null>(null)
   const [dropTarget, setDropTarget] = useState<{ pane: PaneID; directory: string } | null>(null)
   const [dropPreview, setDropPreview] = useState<DropPreview | null>(null)
-  const [deleteEntry, setDeleteEntry] = useState<{ pane: PaneID; entry: FileEntry } | null>(null)
+  const [deleteEntry, setDeleteEntry] = useState<{ pane: PaneID; entry: FileEntry; connectionID: number } | null>(null)
   const [settings, setSettings] = useState(false)
   const [operationError, setOperationError] = useState('')
   const dragCleanup = useRef<(() => void) | null>(null)
-  useEffect(() => () => dragCleanup.current?.(), [])
+  const dragGeneration = useRef(0)
+  const cancelDrag = useCallback(() => {
+    // Also revoke a released gesture whose preview is still in flight.
+    ++dragGeneration.current
+    dragCleanup.current?.()
+  }, [])
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      const dragging = dragCleanup.current !== null
+      cancelDrag()
+      if (dragging) { event.preventDefault(); event.stopPropagation() }
+    }
+    const hidden = () => { if (document.visibilityState === 'hidden') cancelDrag() }
+    window.addEventListener('keydown', escape, true)
+    window.addEventListener('blur', cancelDrag)
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      window.removeEventListener('keydown', escape, true)
+      window.removeEventListener('blur', cancelDrag)
+      document.removeEventListener('visibilitychange', hidden)
+      cancelDrag()
+    }
+  }, [cancelDrag])
   const runAction = useCallback(async (operation: () => Promise<unknown>): Promise<boolean> => {
     setOperationError('')
     try { await operation(); return true }
@@ -65,39 +90,46 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
   }, [])
 
   const load = useCallback(async (pane: PaneID, path?: string, endpoint?: string, preserveSelection = false, fromTerminal = false) => {
+    if (switching.current[pane]) return
     // A completion refresh must not replace a newer user navigation with
     // the old, still-rendered directory while its request is in flight.
     if (path === undefined && endpoint === undefined && listingInFlight.current[pane]) return
     const userNavigation = !fromTerminal && (path !== undefined || endpoint !== undefined)
-    if (userNavigation) cwdGates.current[pane].begin()
+    const navigationID = userNavigation ? cwdGates.current[pane].begin() : cwdGates.current[pane].current
+    if (userNavigation) {
+      setDropPreview(null)
+      setDeleteEntry(null)
+      cancelDrag()
+    }
     listingInFlight.current[pane] = true
     const current = modelsRef.current[pane]
     const revision = ++revisions.current[pane]
     const requestedPath = path || current.listing.path
     const requestedEndpoint = endpoint || current.listing.endpoint
-    setModels((old) => ({ ...old, [pane]: { ...old[pane], loading: true, error: '', selected: preserveSelection ? old[pane].selected : undefined } }))
+    modelsRef.current = { ...modelsRef.current, [pane]: { ...current, requestedPath, loading: true, error: '' } }
+    setModels((old) => ({ ...old, [pane]: { ...old[pane], requestedPath, loading: true, error: '', selected: preserveSelection ? old[pane].selected : undefined } }))
     try {
-      const listing = await api.list(pane, requestedEndpoint, requestedPath)
+      const listing = await api.list(pane, requestedEndpoint, requestedPath, revision)
       if (revision !== revisions.current[pane]) return
       if (userNavigation) cwdGates.current[pane].resolve(listing.path, current.listing.path)
       // Publish the authoritative location before React commits its render;
       // a prompt/refresh arriving in that interval must not reload the old path.
-      modelsRef.current = { ...modelsRef.current, [pane]: { ...modelsRef.current[pane], listing } }
+      modelsRef.current = { ...modelsRef.current, [pane]: { ...modelsRef.current[pane], listing, navigationID } }
       setModels((old) => {
         // Preserve the latest selection, including a click made while this
         // background listing was pending. Never retain a deleted/stale entry.
         const sameDirectory = old[pane].listing.path === listing.path && old[pane].listing.endpoint === listing.endpoint
         const selected = preserveSelection && sameDirectory ? listing.entries.find((entry) => entry.path === old[pane].selected?.path) : undefined
-        return { ...old, [pane]: { listing, selected, loading: false, error: '' } }
+        return { ...old, [pane]: { listing, selected, navigationID, loading: false, error: '' } }
       })
     } catch (reason) {
       if (revision !== revisions.current[pane]) return
-      if (userNavigation) cwdGates.current[pane].clear()
+      if (userNavigation) cwdGates.current[pane].clear(navigationID)
       setModels((old) => ({ ...old, [pane]: { ...old[pane], loading: false, error: String(reason) } }))
     } finally {
       if (revision === revisions.current[pane]) listingInFlight.current[pane] = false
     }
-  }, [])
+  }, [cancelDrag])
 
   useEffect(() => { void load('left'); void load('right') }, [load])
   useEffect(() => {
@@ -111,11 +143,12 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
       }
       if (modalOpen) return
       const action = fileShortcut(event, false)
-      const selected = modelsRef.current[activePane].selected
-      if (action && selected) {
+      const model = modelsRef.current[activePane]
+      const selected = model.selected
+      if (action && selected && paneReady(model)) {
         event.preventDefault()
-        if (action === 'delete') setDeleteEntry({ pane: activePane, entry: selected })
-        else void runAction(() => api.queueHash(activePane, selected.path))
+        if (action === 'delete') setDeleteEntry({ pane: activePane, entry: selected, connectionID: model.listing.connectionID! })
+        else void runAction(() => api.queueHash(activePane, selected.path, model.listing.connectionID!))
         return
       }
       if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return
@@ -145,7 +178,14 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
       latest = mergeJobUpdates(latest, updates)
       setJobs(latest)
       const changes = latest.filter((job) => old.get(job.id) !== job)
-      if (changes.length) setActivity((activity) => [...activity, ...changes.map((job) => ({ ...job, observedAt: new Date().toISOString() }))].slice(-500))
+      // Transcripts are replaceable snapshots in jobs, not timeline deltas.
+      // Avoid retaining hundreds of 64-KiB snapshots or repeating the same
+      // "command running" entry for each output flush.
+      const events = changes.filter((job) => {
+        const previous = old.get(job.id)
+        return !previous || job.state !== previous.state || job.stage !== previous.stage || job.method !== previous.method || job.message !== previous.message
+      })
+      if (events.length) setActivity((activity) => [...activity, ...events.map(({ output: _output, ...job }) => ({ ...job, observedAt: new Date().toISOString() }))].slice(-500))
       if (changes.some((job) => isFinished(job) && !old.get(job.id)?.finishedAt)) {
         window.clearTimeout(refreshTimer)
         refreshTimer = window.setTimeout(() => { void load('left', undefined, undefined, true); void load('right', undefined, undefined, true) }, 80)
@@ -172,67 +212,128 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
   }, [load])
 
   const changeEndpoint = async (pane: PaneID, endpoint: string) => {
-    cwdGates.current[pane].clear()
+    switching.current[pane] = true
+    const navigationID = cwdGates.current[pane].begin()
+    cwdGates.current[pane].clear(navigationID)
+    const originalConnectionID = modelsRef.current[pane].listing.connectionID
+    let recoveryPath: string | undefined
+    setDropPreview(null)
+    setDeleteEntry(null)
+    cancelDrag()
     listingInFlight.current[pane] = true
     const peer: PaneID = pane === 'left' ? 'right' : 'left'
     const revision = ++revisions.current[pane]
-    setModels((old) => ({ ...old, [pane]: { ...old[pane], loading: true, error: '' } }))
+    modelsRef.current = { ...modelsRef.current, [pane]: { ...modelsRef.current[pane], requestedPath: undefined, selected: undefined, loading: true, error: '' } }
+    setModels((old) => ({ ...old, [pane]: { ...old[pane], requestedPath: undefined, selected: undefined, loading: true, error: '' } }))
     try {
-      const listing = await api.changeEndpoint(pane, endpoint, modelsRef.current[peer].listing.endpoint)
+      const listing = await api.changeEndpoint(pane, endpoint, modelsRef.current[peer].listing.endpoint, revision)
       if (revision !== revisions.current[pane]) return
-      setModels((old) => ({ ...old, [pane]: { listing, loading: false, error: '' } }))
+      if (latestShellCWD.current[pane]?.connectionID !== listing.connectionID) delete latestShellCWD.current[pane]
+      modelsRef.current = { ...modelsRef.current, [pane]: { listing, navigationID, loading: false, error: '' } }
+      setModels((old) => ({ ...old, [pane]: { listing, navigationID, loading: false, error: '' } }))
     } catch (reason) {
       if (revision !== revisions.current[pane]) return
+      const observed = latestShellCWD.current[pane]
+      if (observed && observed.connectionID === originalConnectionID && modelsRef.current[pane].listing.connectionID === originalConnectionID && observed.path !== modelsRef.current[pane].listing.path) {
+        // The previous PTY remained live while the new connection failed.
+        // Replay only its latest location, never a location from another host.
+        recoveryPath = observed.path
+        setOperationError(String(reason))
+      }
       setModels((old) => ({ ...old, [pane]: { ...old[pane], loading: false, error: String(reason) } }))
     } finally {
-      if (revision === revisions.current[pane]) listingInFlight.current[pane] = false
+      if (revision === revisions.current[pane]) {
+        listingInFlight.current[pane] = false
+        switching.current[pane] = false
+        if (recoveryPath !== undefined) void load(pane, recoveryPath, undefined, false, true)
+      }
     }
   }
 
   const beginDrag = (event: ReactPointerEvent, pane: PaneID, entry: FileEntry) => {
-    if (event.button !== 0) return
+    if (event.button !== 0 || !paneReady(modelsRef.current[pane])) return
+    const sourceConnectionID = modelsRef.current[pane].listing.connectionID!
+    const sourceRevision = revisions.current[pane]
     event.preventDefault()
-    dragCleanup.current?.()
+    cancelDrag()
+    const generation = dragGeneration.current
+    const pointerID = event.pointerId
+    const captureTarget = (event.currentTarget as HTMLElement).closest<HTMLElement>('.file-viewport')
     document.getSelection()?.removeAllRanges()
     const startX = event.clientX, startY = event.clientY
     let started = false
-    let latestTarget: { pane: PaneID; directory: string } | null = null
+    let finished = false
+    const targetAt = (current: PointerEvent) => {
+      const under = document.elementFromPoint(current.clientX, current.clientY) as HTMLElement | null
+      const target = resolveDropTarget(under, pane, { left: modelsRef.current.left.listing.path, right: modelsRef.current.right.listing.path })
+      return target && paneReady(modelsRef.current[target.pane]) ? target : null
+    }
     const move = (current: PointerEvent) => {
+      if (current.pointerId !== pointerID) return
+      // A missed native release must not turn later unpressed movement into
+      // an unintended drop. Require a new deliberate gesture instead.
+      if (current.pointerType === 'mouse' && !(current.buttons & 1)) { finish(true); return }
       if (!started && Math.hypot(current.clientX - startX, current.clientY - startY) < 7) return
       if (!started) {
         started = true
         document.documentElement.classList.add('dragging-files')
+        // Capture only after the threshold, on a stable viewport rather than
+        // a virtualized row. Ordinary clicks/double-clicks keep their target.
+        try { captureTarget?.setPointerCapture?.(pointerID) } catch { /* Global cancellation remains available. */ }
       }
-      const under = document.elementFromPoint(current.clientX, current.clientY) as HTMLElement | null
-      latestTarget = resolveDropTarget(under, pane, { left: modelsRef.current.left.listing.path, right: modelsRef.current.right.listing.path })
-      setDropTarget(latestTarget)
+      setDropTarget(targetAt(current))
       setDrag({ pane, entry, x: current.clientX, y: current.clientY })
     }
-    const finish = (cancelled: boolean) => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      window.removeEventListener('pointercancel', cancel)
+    const finish = (cancelled: boolean, target: { pane: PaneID; directory: string } | null = null) => {
+      if (finished) return
+      finished = true
+      if (cancelled && dragGeneration.current === generation) ++dragGeneration.current
+      window.removeEventListener('pointermove', move, true)
+      window.removeEventListener('pointerup', up, true)
+      window.removeEventListener('pointercancel', cancelPointer, true)
+      captureTarget?.removeEventListener('lostpointercapture', cancelPointer)
       document.documentElement.classList.remove('dragging-files')
       dragCleanup.current = null
       setDrag(null); setDropTarget(null)
-      if (cancelled || !started || !latestTarget) return
-      const target = latestTarget
-      void runAction(async () => setDropPreview(await api.prepareDrop(pane, entry.path, target.pane, target.directory)))
+      try { if (captureTarget?.hasPointerCapture?.(pointerID)) captureTarget.releasePointerCapture(pointerID) }
+      catch { /* The native pointer may already have ended; the gesture is cleared. */ }
+      if (cancelled || !started || !target) return
+      const destinationConnectionID = modelsRef.current[target.pane].listing.connectionID!
+      const destinationRevision = revisions.current[target.pane]
+      const current = () => dragGeneration.current === generation && paneReady(modelsRef.current[pane]) && paneReady(modelsRef.current[target.pane]) &&
+        modelsRef.current[pane].listing.connectionID === sourceConnectionID && modelsRef.current[target.pane].listing.connectionID === destinationConnectionID &&
+        revisions.current[pane] === sourceRevision && revisions.current[target.pane] === destinationRevision
+      if (!current()) return
+      setOperationError('')
+      void api.prepareDrop(pane, entry.path, target.pane, target.directory, sourceConnectionID, destinationConnectionID)
+        .then((preview) => { if (current()) setDropPreview(preview) })
+        .catch((reason) => { if (current()) setOperationError(String(reason)) })
     }
-    const up = () => finish(false)
-    const cancel = () => finish(true)
-    dragCleanup.current = cancel
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up, { once: true })
-    window.addEventListener('pointercancel', cancel, { once: true })
+    const up = (current: PointerEvent) => {
+      if (current.pointerId !== pointerID) return
+      finish(current.button !== 0, started ? targetAt(current) : null)
+    }
+    const cancelPointer = (current: PointerEvent) => { if (current.pointerId === pointerID) finish(true) }
+    dragCleanup.current = () => finish(true)
+    window.addEventListener('pointermove', move, true)
+    window.addEventListener('pointerup', up, true)
+    window.addEventListener('pointercancel', cancelPointer, true)
+    captureTarget?.addEventListener('lostpointercapture', cancelPointer)
   }
 
   const transfer = async (move: boolean) => {
     if (!dropPreview) return
+    if (!paneReady(modelsRef.current[dropPreview.sourcePane]) || !paneReady(modelsRef.current[dropPreview.destinationPane]) ||
+      modelsRef.current[dropPreview.sourcePane].listing.connectionID !== dropPreview.sourceConnectionID ||
+      modelsRef.current[dropPreview.destinationPane].listing.connectionID !== dropPreview.destinationConnectionID) {
+      setDropPreview(null)
+      setOperationError('文件栏连接已改变，请重新选择并拖放')
+      return
+    }
     const request = { ...dropPreview, move, overwrite: dropPreview.conflict }
     if (await runAction(() => api.queueTransfer(request))) setDropPreview(null)
   }
-  const currentHistory: HistoryEntry[] = jobs.filter((job) => ['succeeded', 'failed', 'cancelled'].includes(job.state)).map((job) => ({ id: job.id, operation: job.description, success: job.state === 'succeeded', message: job.message, finishedAt: job.finishedAt || '' }))
+  const currentHistory: HistoryEntry[] = jobs.filter((job) => ['succeeded', 'failed', 'cancelled'].includes(job.state)).map((job) => ({ id: job.id, operation: job.description, success: job.state === 'succeeded', message: job.message, output: job.output, method: job.method, state: job.state, finishedAt: job.finishedAt || '' }))
   const currentIDs = new Set(currentHistory.map((item) => item.id))
   const history = [...bootstrap.history.filter((item) => !currentIDs.has(item.id)), ...currentHistory]
   const select = (pane: PaneID, entry?: FileEntry) => setModels((old) => ({ ...old, [pane]: { ...old[pane], selected: entry } }))
@@ -258,36 +359,64 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
           active={activePane === pane}
           dropTarget={dropTarget}
           onFocus={() => setActivePane(pane)}
-          onNavigate={(path, fromTerminal) => {
-            if (fromTerminal && !cwdGates.current[pane].accept(path)) return
+          onNavigate={(path, fromTerminal, navigationID) => {
+            if (fromTerminal) {
+              const connectionID = models[pane].listing.connectionID
+              if (!connectionID || modelsRef.current[pane].listing.connectionID !== connectionID) return false
+              latestShellCWD.current[pane] = { connectionID, path }
+            }
+            if (switching.current[pane]) return false
+            if (fromTerminal && !cwdGates.current[pane].accept(path, navigationID)) return false
             // An unchanged shell prompt is a refresh, not new navigation. In
             // particular, it must not supersede an in-flight Backspace/List.
             if (fromTerminal && path === modelsRef.current[pane].listing.path) void load(pane, undefined, undefined, true)
             else void load(pane, path, undefined, false, Boolean(fromTerminal))
+            return true
           }}
           onEndpoint={(endpoint) => void changeEndpoint(pane, endpoint)}
-          onRefresh={() => void load(pane)}
-          onSyncFailure={() => cwdGates.current[pane].clear()}
+          onRefresh={() => {
+            const model = modelsRef.current[pane]
+            if (model.error) void load(pane, model.requestedPath || model.listing.path)
+            else void load(pane)
+          }}
+          onSyncFailure={(navigationID) => modelsRef.current[pane].listing.connectionID === models[pane].listing.connectionID && cwdGates.current[pane].clear(navigationID)}
           onSelect={(entry) => select(pane, entry)}
           onBeginDrag={beginDrag}
-          onDelete={() => models[pane].selected && setDeleteEntry({ pane, entry: models[pane].selected! })}
-          onHash={() => models[pane].selected && void runAction(() => api.queueHash(pane, models[pane].selected!.path))}
+          onDelete={() => paneReady(models[pane]) && models[pane].selected && setDeleteEntry({ pane, entry: models[pane].selected!, connectionID: models[pane].listing.connectionID! })}
+          onHash={() => paneReady(models[pane]) && models[pane].selected && void runAction(() => api.queueHash(pane, models[pane].selected!.path, models[pane].listing.connectionID!))}
         />)}
-        <TaskPane jobs={jobs} activity={activity} history={history} activePane={activePane} onCommand={(target, command) => runAction(() => api.queueCommand(target, command))} onCancel={(id) => void runAction(() => api.cancelJob(id))} />
+        <TaskPane jobs={jobs} activity={activity} history={history} activePane={activePane} onCommand={(target, command) => runAction(() => {
+          if (target === '控制机') return api.queueCommand(target, command, 0, '')
+          const model = modelsRef.current[target === '左栏' ? 'left' : 'right']
+          if (!paneReady(model)) throw new Error('文件栏尚未就绪，请等待连接或刷新后再提交命令')
+          return api.queueCommand(target, command, model.listing.connectionID!, model.listing.path)
+        })} onCancel={(id) => void runAction(() => api.cancelJob(id))} />
       </main>
       {drag && <div className="drag-ghost" style={{ transform: `translate(${drag.x + 14}px, ${drag.y + 12}px)` }}><Icon name={drag.entry.directory ? 'folder' : 'file'} /><span>{drag.entry.name}</span>{dropTarget && <small>放入 {dropTarget.directory}</small>}</div>}
       {dropPreview && <Modal title={dropPreview.conflict ? '目标中已有同名项目' : '确认传输'} onClose={() => setDropPreview(null)}>
         <div className="drop-confirm">
           <div className="transfer-path"><span>{dropPreview.name}</span><Icon name="move" /><span>{dropPreview.destinationDirectory}</span></div>
           <p>{dropPreview.conflict ? '目录使用合并语义；文件将原子替换。移动操作会在完整哈希校验后才删除源。' : '选择复制或移动。任务会进入全局单并发队列。'}</p>
-          <div className="choice-grid"><button className="choice-button" onClick={() => void transfer(false)}><Icon name="copy" /><strong>{dropPreview.conflict ? '复制并覆盖' : '复制'}</strong><span>保留源项目</span></button><button className="choice-button warning" onClick={() => void transfer(true)}><Icon name="move" /><strong>{dropPreview.conflict ? '移动并覆盖' : '移动'}</strong><span>校验后删除源</span></button></div>
+          <div className="choice-grid">
+            <button className="choice-button" onClick={() => void transfer(false)}><Icon name="copy" /><strong>{dropPreview.conflict ? '复制并覆盖' : '复制'}</strong><span>保留源项目</span></button>
+            <button className="choice-button warning" onClick={() => void transfer(true)}><Icon name="move" /><strong>{dropPreview.conflict ? '移动并覆盖' : '移动'}</strong><span>校验后删除源</span></button>
+            <button className="choice-button" type="button" onClick={() => setDropPreview(null)}><Icon name="close" /><strong>取消</strong><span>不加入队列</span></button>
+          </div>
         </div>
       </Modal>}
       {deleteEntry && <Modal title="确认删除" onClose={() => setDeleteEntry(null)}>
         <div className="delete-confirm"><Icon name="trash" /><div><strong>{deleteEntry.entry.name}</strong><p>{deleteEntry.entry.path}</p></div></div>
-        <footer className="modal-footer"><span>删除任务将进入队列，并在完成后刷新两栏。</span><button className="secondary-button" onClick={() => setDeleteEntry(null)}>取消</button><button className="danger-button" onClick={() => { void runAction(() => api.queueDelete(deleteEntry.pane, deleteEntry.entry.path, deleteEntry.entry.directory)).then((success) => { if (success) setDeleteEntry(null) }) }}>删除</button></footer>
+        <footer className="modal-footer"><span>删除任务将进入队列，并在完成后刷新两栏。</span><button className="secondary-button" onClick={() => setDeleteEntry(null)}>取消</button><button className="danger-button" onClick={() => { void runAction(() => api.queueDelete(deleteEntry.pane, deleteEntry.entry.path, deleteEntry.entry.directory, deleteEntry.connectionID)).then((success) => { if (success) setDeleteEntry(null) }) }}>删除</button></footer>
       </Modal>}
-      {settings && <ConfigEditor onClose={() => setSettings(false)} onSaved={(next) => { setBootstrap(next); setSettings(false) }} />}
+      {settings && <ConfigEditor onClose={() => setSettings(false)} onSaved={(next, close = true) => {
+        setBootstrap(next)
+        if (close) setSettings(false)
+        for (const pane of ['left', 'right'] as const) {
+          const current = modelsRef.current[pane].listing.endpoint
+          if (!next.hosts.includes(current)) void changeEndpoint(pane, '本机')
+          else if (close) void changeEndpoint(pane, current)
+        }
+      }} />}
     </div>
   )
 }

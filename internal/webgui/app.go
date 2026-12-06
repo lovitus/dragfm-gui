@@ -20,10 +20,21 @@ import (
 )
 
 type paneState struct {
+	id         PaneID
 	name       string
+	shell      string // Bound to this connection, never re-read by display name.
 	path       string
 	endpoint   endpoint.Endpoint
 	generation uint64
+	stale      bool
+	connection uint64
+	warning    string
+}
+
+type paneNavigation struct {
+	revision uint64 // Positive client high-water mark; legacy zero requests never reset it.
+	ticket   uint64
+	cancel   context.CancelFunc // Privately owned dial or local listing.
 }
 
 type terminalSession struct {
@@ -34,6 +45,7 @@ type terminalSession struct {
 	writeMu     sync.Mutex
 	startOnce   sync.Once
 	endpoint    endpoint.Endpoint
+	connection  uint64
 	ctx         context.Context
 	busy        atomic.Bool
 	cwdSequence atomic.Uint64
@@ -44,8 +56,10 @@ type App struct {
 	vaultPath     string
 	queue         *jobs.Queue
 	lifecycleMu   sync.Mutex
+	recoveryMu    sync.Mutex
 	locking       bool
 	generation    uint64
+	configVersion uint64
 	sessionCtx    context.Context
 	sessionCancel context.CancelFunc
 	forwardDone   chan struct{}
@@ -59,6 +73,8 @@ type App struct {
 	password         []byte
 	document         appconfig.Document
 	panes            map[PaneID]*paneState
+	navigation       map[PaneID]paneNavigation
+	localListings    map[PaneID]chan struct{} // Slots outlive vault generations until each process is reaped.
 	retired          []endpoint.Endpoint
 	terminals        map[string]*terminalSession
 	challenges       map[string]chan challengeAnswer
@@ -73,6 +89,8 @@ func New(vaultPath string) *App {
 		queue:            jobs.New(128),
 		forwardDone:      make(chan struct{}),
 		panes:            make(map[PaneID]*paneState),
+		navigation:       make(map[PaneID]paneNavigation),
+		localListings:    map[PaneID]chan struct{}{LeftPane: make(chan struct{}, 2), RightPane: make(chan struct{}, 2)},
 		terminals:        make(map[string]*terminalSession),
 		challenges:       make(map[string]chan challengeAnswer),
 		runtimePasswords: make(map[string]map[int]string),
@@ -92,7 +110,7 @@ func (a *App) emit(name string, value any) {
 	a.mu.RLock()
 	ctx, sink, locking := a.ctx, a.eventSink, a.locking
 	a.mu.RUnlock()
-	if locking && name != "locked" {
+	if locking && name != "locked" && name != "challenge:closed" {
 		return
 	}
 	if sink != nil {
@@ -177,8 +195,11 @@ func (a *App) installVault(store *vault.Store, password []byte, document appconf
 	a.store = store
 	a.password = append(a.password[:0], password...)
 	a.document = document
-	a.panes[LeftPane] = &paneState{name: "本机", path: leftPath, endpoint: local}
-	a.panes[RightPane] = &paneState{name: "本机", path: rightPath, endpoint: endpoint.NewLocal()}
+	a.navigation = make(map[PaneID]paneNavigation)
+	a.sequence++
+	a.panes[LeftPane] = &paneState{id: LeftPane, name: "本机", path: leftPath, endpoint: local, generation: a.generation, connection: a.sequence}
+	a.sequence++
+	a.panes[RightPane] = &paneState{id: RightPane, name: "本机", path: rightPath, endpoint: endpoint.NewLocal(), generation: a.generation, connection: a.sequence}
 	a.mu.Unlock()
 }
 
@@ -216,7 +237,7 @@ func (a *App) Bootstrap() (BootstrapModel, error) {
 	}
 	history := make([]HistoryEntryModel, 0, len(a.document.History))
 	for _, item := range a.document.History {
-		history = append(history, HistoryEntryModel{ID: item.ID, Operation: a.redactKnownLocked(item.Operation), Success: item.Success, Message: a.redactKnownLocked(item.Message), FinishedAt: timestamp(item.FinishedAt)})
+		history = append(history, HistoryEntryModel{ID: item.ID, Operation: a.redactKnownLocked(item.Operation), Success: item.Success, Message: a.redactKnownLocked(item.Message), Method: a.redactKnownLocked(item.Method), State: item.State, Output: a.redactKnownLocked(item.Output), FinishedAt: timestamp(item.FinishedAt)})
 	}
 	return BootstrapModel{Unlocked: true, Hosts: hosts, LeftEndpoint: leftEndpoint, RightEndpoint: rightEndpoint, LeftPath: leftPath, RightPath: rightPath, Theme: theme, History: history}, nil
 }
@@ -259,39 +280,79 @@ func (a *App) Lock() error {
 	}
 	endpoints = append(endpoints, a.retired...)
 	a.mu.Unlock()
+	// This one budget covers PTY cleanup as well as queue cancellation. A
+	// terminal Close can itself be waiting on a silent peer's cleanup reply.
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
 	queue.Close()
-	for _, response := range challenges {
+	for id, response := range challenges {
+		a.emit("challenge:closed", map[string]string{"id": id})
 		select {
 		case response <- challengeAnswer{}:
 		default:
 		}
 	}
+	terminalResults := make(chan error, len(terminals))
 	for _, session := range terminals {
 		session.cancel()
-		_ = session.pty.Close()
+		go func() { terminalResults <- session.pty.Close() }()
 	}
+	endpointResults := make(chan error, len(endpoints))
+	closingEndpoints, endpointsPending := false, 0
 	closeEndpoints := func() {
+		if closingEndpoints {
+			return
+		}
+		closingEndpoints = true
 		seen := make(map[endpoint.Endpoint]bool)
 		for _, item := range endpoints {
 			if !seen[item] {
 				seen[item] = true
-				_ = item.Close()
+				endpointsPending++
+				// An endpoint must not prevent the other collected transports
+				// from being closed, even if its own cleanup fails to return.
+				go func() { endpointResults <- item.Close() }()
 			}
 		}
 	}
-	var stopErr error
-	select {
-	case <-queue.Done():
-	case <-time.After(10 * time.Second):
-		// A stuck SFTP read may need its underlying connection closed.
-		closeEndpoints()
+	var stopErr, cleanupErr error
+	queueDone, terminalsPending := queue.Done(), len(terminals)
+	forced := false
+drain:
+	for {
+		if queueDone == nil && terminalsPending == 0 {
+			closeEndpoints()
+			if endpointsPending == 0 {
+				break
+			}
+		}
 		select {
-		case <-queue.Done():
-		case <-time.After(2 * time.Second):
-			stopErr = errors.New("任务取消超时；保险库已锁定，远端清理需检查")
+		case err := <-terminalResults:
+			terminalsPending--
+			if err != nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("终端清理未完成: %w", err))
+			}
+		case err := <-endpointResults:
+			endpointsPending--
+			if err != nil {
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("连接清理未完成: %w", err))
+			}
+		case <-queueDone:
+			queueDone = nil
+		case <-deadline.C:
+			if forced {
+				stopErr = errors.Join(stopErr, errors.New("强制关闭后仍有任务或清理未退出；远端状态需检查"))
+				break drain
+			}
+			// Only this vault session's collected endpoints may be forced
+			// closed. Ordinary pane switching never takes this path.
+			stopErr = fmt.Errorf("锁定清理超过 10 秒；保险库已锁定，远端清理需检查: %w", context.DeadlineExceeded)
+			closeEndpoints()
+			forced = true
+			deadline.Reset(2 * time.Second)
 		}
 	}
-	if stopErr == nil {
+	if queueDone == nil {
 		select {
 		case <-forwardDone:
 		case <-time.After(time.Second):
@@ -311,13 +372,13 @@ func (a *App) Lock() error {
 	a.password, a.store = nil, nil
 	a.document = appconfig.Document{}
 	a.panes = make(map[PaneID]*paneState)
+	a.navigation = make(map[PaneID]paneNavigation)
 	a.retired = nil
 	a.runtimePasswords = make(map[string]map[int]string)
 	a.sessionSSH = make(map[string]bool)
 	a.mu.Unlock()
-	closeEndpoints()
 	a.emit("locked", map[string]any{})
-	return errors.Join(stopErr, err)
+	return errors.Join(stopErr, cleanupErr, err)
 }
 
 func (a *App) save() error {
@@ -377,7 +438,7 @@ func (a *App) jobModel(update jobs.Update) JobUpdateModel {
 }
 
 func (a *App) jobModelLocked(update jobs.Update) JobUpdateModel {
-	return JobUpdateModel{ID: update.ID, Revision: update.Revision, State: string(update.State), Description: a.redactKnownLocked(update.Description), Message: a.redactKnownLocked(update.Message), Progress: update.Progress, ProgressKnown: update.ProgressKnown, Indeterminate: update.Indeterminate, Stage: update.Stage, Method: update.Method, BytesDone: update.BytesDone, BytesTotal: update.BytesTotal, FilesDone: update.FilesDone, FilesTotal: update.FilesTotal, StartedAt: timestamp(update.StartedAt), FinishedAt: timestamp(update.FinishedAt)}
+	return JobUpdateModel{ID: update.ID, Revision: update.Revision, State: string(update.State), Description: a.redactKnownLocked(update.Description), Message: a.redactKnownLocked(update.Message), Output: a.redactKnownLocked(update.Output), Progress: update.Progress, ProgressKnown: update.ProgressKnown, Indeterminate: update.Indeterminate, Stage: a.redactKnownLocked(update.Stage), Method: a.redactKnownLocked(update.Method), BytesDone: update.BytesDone, BytesTotal: update.BytesTotal, FilesDone: update.FilesDone, FilesTotal: update.FilesTotal, StartedAt: timestamp(update.StartedAt), FinishedAt: timestamp(update.FinishedAt)}
 }
 
 func (a *App) recordHistory(queue *jobs.Queue, update jobs.Update) {
@@ -395,7 +456,7 @@ func (a *App) recordHistory(queue *jobs.Queue, update jobs.Update) {
 			return
 		}
 	}
-	a.document.History = append(a.document.History, appconfig.HistoryEntry{ID: update.ID, StartedAt: update.StartedAt, FinishedAt: update.FinishedAt, Operation: model.Description, Success: update.State == jobs.Succeeded, Message: model.Message})
+	a.document.History = append(a.document.History, appconfig.HistoryEntry{ID: update.ID, StartedAt: update.StartedAt, FinishedAt: update.FinishedAt, Operation: model.Description, Success: update.State == jobs.Succeeded, Message: model.Message, Method: model.Method, State: model.State, Output: historyOutput(model.Output)})
 	if len(a.document.History) > 500 {
 		a.document.History = append([]appconfig.HistoryEntry(nil), a.document.History[len(a.document.History)-500:]...)
 	}
@@ -438,12 +499,32 @@ func (a *App) pane(value PaneID) (*paneState, error) {
 	pane := a.panes[value]
 	if pane != nil {
 		copy := *pane
+		copy.id = value
 		copy.generation = a.generation
 		pane = &copy
 	}
 	a.mu.RUnlock()
 	if pane == nil || pane.endpoint == nil {
 		return nil, errors.New("文件栏尚未初始化")
+	}
+	if pane.stale {
+		return nil, errors.New("连接配置已改变，请刷新文件栏重新连接")
+	}
+	return pane, nil
+}
+
+// A displayed connection, not a mutable pane name, authorizes a new action.
+// submitFor repeats this comparison at queue admission after any preflight I/O.
+func (a *App) paneForConnection(value PaneID, connection uint64) (*paneState, error) {
+	if connection == 0 {
+		return nil, errStaleJobBinding
+	}
+	pane, err := a.pane(value)
+	if err != nil {
+		return nil, err
+	}
+	if pane.connection != connection {
+		return nil, errStaleJobBinding
 	}
 	return pane, nil
 }
@@ -458,8 +539,8 @@ func contains(values []string, wanted string) bool {
 }
 
 var (
-	inlineCredentialPattern = regexp.MustCompile(`([[:alnum:]_.~%+-]+:)(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s@]+)(@)`)
-	metadataSecretPattern   = regexp.MustCompile(`(?mi)^(###(?:sudo密码|root密码|口令)[ \t]*\r?\n)[^\r\n]+`)
+	inlineCredentialPattern = regexp.MustCompile(`([[:alnum:]_.~%+-]+:)(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s]+)(@)`)
+	metadataSecretPattern   = regexp.MustCompile(`(?mi)^(###(?:sudo密码|root密码|口令|待核对旧密码)[ \t]*\r?\n)[^\r\n]+`)
 	assignmentSecretPattern = regexp.MustCompile(`(?i)(\b(?:password|passwd|passphrase|sudo_password|root_password)\s*[:=]\s*)(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s,;]+)`)
 	privateKeyPattern       = regexp.MustCompile(`(?s)-----BEGIN (?:OPENSSH |RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----.*?-----END (?:OPENSSH |RSA |EC |DSA |ENCRYPTED )?PRIVATE KEY-----`)
 )

@@ -1,0 +1,6 @@
+diff --git a/internal/webgui/connect.go b/internal/webgui/connect.go
+--- a/internal/webgui/connect.go
++++ b/internal/webgui/connect.go
+@@ -88 +88 @@
+-	if fresh || name == "本机" {
++	if fresh {

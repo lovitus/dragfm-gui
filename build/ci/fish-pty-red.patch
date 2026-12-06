@@ -1,0 +1,20 @@
+diff --git a/internal/endpoint/ssh.go b/internal/endpoint/ssh.go
+--- a/internal/endpoint/ssh.go
++++ b/internal/endpoint/ssh.go
+@@ -696,4 +695,0 @@
+-	loginShell := r.detectLoginShell(ctx)
+-	if err := ctx.Err(); err != nil {
+-		return nil, err
+-	}
+@@ -701 +697 @@
+-		shell = loginShell
++		shell = r.detectLoginShell(ctx)
+@@ -739,5 +734,0 @@
+-	if path.Base(loginShell) == "fish" {
+-		// SSH exec gives the command to the account's login shell. Keep the
+-		// POSIX bootstrap out of fish's parser, even for an explicit override.
+-		command = "exec /bin/sh -c " + QuoteShellArgument(command)
+-	}
+@@ -856 +847 @@
+-		output, runErr := session.Output(`printf '%s' "$SHELL"`)
++		output, runErr := session.Output(`printf '%s' "${SHELL:-}"`)
