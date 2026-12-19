@@ -88,6 +88,44 @@ describe('configuration draft lifetime', () => {
     expect(document.querySelector('.cm-content')?.textContent).toContain('new-host')
   })
 
+  it('does not close or lose an edited Markdown draft until discard is explicit', async () => {
+    const onClose = vi.fn()
+    render(<ConfigEditor onClose={onClose} onSaved={() => {}} />)
+    await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
+    const editor = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+    act(() => editor.dispatch({ changes: { from: editor.state.doc.length, insert: '##draft-host\nuser@192.0.2.12:22\n' } }))
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(await screen.findByRole('alert')).toHaveTextContent('未保存的文本修改')
+    expect(document.querySelector('.cm-content')?.textContent).toContain('draft-host')
+
+    fireEvent.click(screen.getByRole('button', { name: '继续编辑' }))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(document.querySelector('.cm-content')?.textContent).toContain('draft-host')
+
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    fireEvent.click(screen.getByRole('button', { name: '丢弃草稿并关闭' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the editor open while configuration saving is in flight', async () => {
+    const onClose = vi.fn()
+    let finish!: (value: object) => void
+    backend.saveConfigTexts.mockReturnValue(new Promise((resolve) => { finish = resolve }))
+    render(<ConfigEditor onClose={onClose} onSaved={() => {}} />)
+    await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: '验证并保存' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: '验证中…' })).toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    expect(onClose).not.toHaveBeenCalled()
+    expect(await screen.findByText('配置正在验证和保存，请等待结果后再关闭。')).toBeVisible()
+
+    await act(async () => { finish({}); await Promise.resolve() })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
   it('keeps the selected test successful when its older running snapshot arrives later', async () => {
     let snapshot!: (jobs: JobUpdate[]) => void
     let publish!: (job: JobUpdate) => void

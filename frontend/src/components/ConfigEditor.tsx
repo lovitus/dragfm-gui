@@ -159,6 +159,7 @@ export default function ConfigEditor({ onClose, onSaved }: { onClose: () => void
   const [tab, setTab] = useState<'markdown' | 'connections'>('markdown')
   const [openedConnections, setOpenedConnections] = useState(false)
   const [discard, setDiscard] = useState(false)
+  const [closeConfirm, setCloseConfirm] = useState(false)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [revealSecrets, setRevealSecrets] = useState(false)
@@ -195,10 +196,27 @@ export default function ConfigEditor({ onClose, onSaved }: { onClose: () => void
     catch (reason) { setError(String(reason)) }
     finally { setSaving(false) }
   }
+  const requestClose = () => {
+    if (saving) {
+      setError('配置正在验证和保存，请等待结果后再关闭。')
+      return
+    }
+    if (dirty) {
+      setCloseConfirm(true)
+      return
+    }
+    onClose()
+  }
+  const discardAndClose = () => {
+    if (saving) return
+    setCloseConfirm(false)
+    onClose()
+  }
   return (
-    <Modal title="Markdown 配置" onClose={onClose} width={1180}>
+    <Modal title="Markdown 配置" onClose={requestClose} width={1180}>
       <nav className="config-tabs" aria-label="配置页面"><button type="button" aria-pressed={tab === 'markdown'} onClick={() => setTab('markdown')}>文本配置{dirty ? ' · 未保存' : ''}</button><button type="button" aria-pressed={tab === 'connections'} onClick={() => { setOpenedConnections(true); setTab('connections') }}>连接、池与缓存</button><button type="button" disabled={saving} onClick={() => { if (dirty) setDiscard(true); else void reload().catch((reason) => setError(String(reason))) }}>重新载入已保存配置</button></nav>
       {discard && <div className="config-discard" role="alert">重新载入会丢弃当前未保存的文本修改。<button type="button" onClick={() => void reload(true).catch((reason) => setError(String(reason)))}>丢弃草稿并载入</button><button type="button" onClick={() => setDiscard(false)}>保留草稿</button></div>}
+      {closeConfirm && <div className="config-discard" role="alert">当前有未保存的文本修改。关闭会丢弃这份草稿。<button type="button" onClick={() => setCloseConfirm(false)}>继续编辑</button><button type="button" onClick={discardAndClose}>丢弃草稿并关闭</button></div>}
       <div className="config-tab-content" hidden={tab !== 'markdown'}>
       <div className="config-security-bar"><span>私钥正文保持可见；SSH、SOCKS、sudo、root 和私钥口令默认遮罩。</span><button type="button" className="secondary-button" onClick={() => setRevealSecrets((shown) => !shown)}>{revealSecrets ? '隐藏密码' : '显示密码'}</button></div>
       <div className="config-markdown-layout">
@@ -260,7 +278,7 @@ key-passphrase
       <div className="config-tab-content" hidden={tab !== 'connections'}>{openedConnections && <ConnectionsPanel dirty={dirty || saving} revision={texts?.revision} onChanged={async (next) => { if (!alive.current) return; if (next) onSaved(next, false); await reload() }} />}</div>
       <footer className="modal-footer">
         <div className={`save-status ${error ? 'error' : ''}`}>{error ? <><Icon name="alert" />{error}</> : '保存后自动去掉空行，并验证主机、私钥引用和 SOCKS。'}</div>
-        <button className="secondary-button" onClick={onClose}>取消</button>
+        <button className="secondary-button" onClick={requestClose}>取消</button>
         <button className="primary-button" disabled={!texts || saving} onClick={save}>{saving ? '验证中…' : '验证并保存'}</button>
       </footer>
     </Modal>

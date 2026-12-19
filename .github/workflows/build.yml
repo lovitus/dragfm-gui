@@ -120,6 +120,31 @@ jobs:
           result = check(root, root / "baseline.jsonl", "./internal/webgui", [delete, cancel], failures, controls)
           print(json.dumps(result))
           PY
+      - name: Reproduce configuration draft loss on the previous candidate
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=a4a82e389a80f460974df72107291e98e5b6c042
+          if [[ "$(git rev-parse "$CANDIDATE_SHA^")" != "$previous" ]]; then exit 0; fi
+          fixture="$RUNNER_TEMP/config-draft-baseline"
+          mkdir -p "$fixture"
+          git archive HEAD:frontend | tar -x -C "$fixture"
+          ln -s "$PWD/frontend/node_modules" "$fixture/node_modules"
+          git show "$previous:frontend/src/components/ConfigEditor.tsx" > "$fixture/src/components/ConfigEditor.tsx"
+          report="$PWD/test-results/config-draft-baseline.json"
+          code=0
+          npm --prefix "$fixture" test -- --run src/components/ConfigEditorComponent.test.tsx --reporter=json --outputFile="$report" || code=$?
+          test "$code" = 1
+          jq -e '
+            [.testResults[].assertionResults[]] as $cases |
+            [$cases[] | select(.status == "failed") | .title] as $failed |
+            (.numRuntimeErrorTestSuites // 0) == 0 and (.unhandledErrors // [] | length) == 0 and
+            ($failed | length) == 2 and
+            ([$failed[] | select(contains("does not close or lose an edited Markdown draft"))] | length) == 1 and
+            ([$failed[] | select(contains("keeps the editor open while configuration saving is in flight"))] | length) == 1 and
+            ([$cases[] | select(.status == "passed")] | length) == 5
+          ' "$report"
       - name: Test frontend
         shell: bash
         run: |
