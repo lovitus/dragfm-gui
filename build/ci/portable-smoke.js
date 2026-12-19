@@ -141,7 +141,7 @@
       await wait('actual SHA256', async () => (await api.JobSnapshot()).some((j) => j.state === 'succeeded' && j.message.includes(p.hash)));
       const remove = await wait('delete row', () => row('left', 'delete.txt')); await activateRow(remove);
       await wait('delete selection', () => remove.classList.contains('selected')); await key('d');
-      await wait('delete dialog', () => document.querySelector('.delete-confirm')); await nativeInput('click', hit(document.querySelector('.danger-button')));
+      await wait('delete dialog', () => document.querySelector('.delete-confirm') && document.querySelector('.danger-button:enabled')); await nativeInput('click', hit(document.querySelector('.danger-button')));
       await wait('actual deletion', () => !row('left', 'delete.txt'));
       checks.push('native hash and confirmed deletion');
       await navigate('left', p.spacePath);

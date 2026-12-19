@@ -16,6 +16,7 @@ function emptyListing(pane: PaneID, endpoint: string, path: string): DirectoryLi
 }
 
 type DragState = { pane: PaneID; entry: FileEntry; x: number; y: number }
+type DeleteDialog = { pane: PaneID; entry: FileEntry; connectionID: number; version?: string; error?: string; submitting?: boolean }
 
 export function resolveDropTarget(under: HTMLElement | null, sourcePane: PaneID, panePaths: Record<PaneID, string>): { pane: PaneID; directory: string } | null {
   const paneElement = under?.closest<HTMLElement>('[data-drop-root][data-pane]')
@@ -63,7 +64,29 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
   const [drag, setDrag] = useState<DragState | null>(null)
   const [dropTarget, setDropTarget] = useState<{ pane: PaneID; directory: string } | null>(null)
   const [dropPreview, setDropPreview] = useState<DropPreview | null>(null)
-  const [deleteEntry, setDeleteEntry] = useState<{ pane: PaneID; entry: FileEntry; connectionID: number } | null>(null)
+  const [deleteEntry, setDeleteEntry] = useState<DeleteDialog | null>(null)
+  const openDelete = useCallback((pane: PaneID) => {
+    const model = modelsRef.current[pane]
+    if (!paneReady(model) || !model.selected) return
+    const request = { pane, entry: model.selected, connectionID: model.listing.connectionID! }
+    setDeleteEntry(request)
+    // A late preview cannot arm a different dialog, even for the same path.
+    void api.prepareDelete(pane, request.entry, request.connectionID).then(
+      version => setDeleteEntry(current => current === request ? { ...request, version } : current),
+      reason => setDeleteEntry(current => current === request ? { ...request, error: String(reason) } : current),
+    )
+  }, [])
+  const confirmDelete = async () => {
+    if (!deleteEntry?.version || deleteEntry.submitting) return
+    const pending = { ...deleteEntry, submitting: true }
+    setDeleteEntry(pending)
+    try {
+      await api.queueDelete(pending.pane, pending.entry.path, pending.entry.directory, pending.connectionID, deleteEntry.version)
+      setDeleteEntry(current => current === pending ? null : current)
+    } catch (reason) {
+      setDeleteEntry(current => current === pending ? { ...pending, submitting: false, version: undefined, error: String(reason) } : current)
+    }
+  }
   const [settings, setSettings] = useState(false)
   const [operationError, setOperationError] = useState('')
   const dragCleanup = useRef<(() => void) | null>(null)
@@ -157,7 +180,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
       const selected = model.selected
       if (action && selected && paneReady(model)) {
         event.preventDefault()
-        if (action === 'delete') setDeleteEntry({ pane: activePane, entry: selected, connectionID: model.listing.connectionID! })
+        if (action === 'delete') openDelete(activePane)
         else void runAction(() => api.queueHash(activePane, selected.path, model.listing.connectionID!))
         return
       }
@@ -177,7 +200,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [activePane, challengeOpen, deleteEntry, dropPreview, load, onLock, runAction, settings])
+  }, [activePane, challengeOpen, deleteEntry, dropPreview, load, onLock, openDelete, runAction, settings])
   useEffect(() => {
     let disposed = false
     let latest: JobUpdate[] = []
@@ -392,7 +415,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
           onSyncFailure={(navigationID) => modelsRef.current[pane].listing.connectionID === models[pane].listing.connectionID && cwdGates.current[pane].clear(navigationID)}
           onSelect={(entry) => select(pane, entry)}
           onBeginDrag={beginDrag}
-          onDelete={() => paneReady(models[pane]) && models[pane].selected && setDeleteEntry({ pane, entry: models[pane].selected!, connectionID: models[pane].listing.connectionID! })}
+          onDelete={() => openDelete(pane)}
           onHash={() => paneReady(models[pane]) && models[pane].selected && void runAction(() => api.queueHash(pane, models[pane].selected!.path, models[pane].listing.connectionID!))}
         />)}
         <TaskPane jobs={jobs} activity={activity} history={history} activePane={activePane} onCommand={(target, command) => runAction(() => {
@@ -414,9 +437,17 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
           </div>
         </div>
       </Modal>}
-      {deleteEntry && <Modal title="确认删除" onClose={() => setDeleteEntry(null)}>
-        <div className="delete-confirm"><Icon name="trash" /><div><strong>{deleteEntry.entry.name}</strong><p>{deleteEntry.entry.path}</p></div></div>
-        <footer className="modal-footer"><span>删除任务将进入队列，并在完成后刷新两栏。</span><button className="secondary-button" onClick={() => setDeleteEntry(null)}>取消</button><button className="danger-button" onClick={() => { void runAction(() => api.queueDelete(deleteEntry.pane, deleteEntry.entry.path, deleteEntry.entry.directory, deleteEntry.connectionID)).then((success) => { if (success) setDeleteEntry(null) }) }}>删除</button></footer>
+      {deleteEntry && <Modal title="确认删除" onClose={deleteEntry.submitting ? undefined : () => setDeleteEntry(null)}>
+        <div className="delete-confirm"><Icon name="trash" /><div>
+          <strong>{deleteEntry.entry.name}</strong>
+          <p>{models[deleteEntry.pane].listing.endpoint} · {deleteEntry.entry.path}</p>
+          {deleteEntry.error && <p role="alert">{deleteEntry.error}</p>}
+        </div></div>
+        <footer className="modal-footer">
+          <span aria-live="polite">{deleteEntry.error ? '未加入队列' : !deleteEntry.version ? '正在核对删除目标…' : deleteEntry.entry.directory ? '将永久删除整个目录及其内容。' : deleteEntry.entry.symlink ? '只删除符号链接，保留链接指向的内容。' : '将永久删除此文件。执行前会再次核对目标。'}</span>
+          <button className="secondary-button" disabled={deleteEntry.submitting} onClick={() => setDeleteEntry(null)}>取消</button>
+          <button className="danger-button" disabled={!deleteEntry.version || deleteEntry.submitting} onClick={() => void confirmDelete()}>{deleteEntry.submitting ? '正在提交…' : '删除'}</button>
+        </footer>
       </Modal>}
       {settings && <ConfigEditor onClose={() => setSettings(false)} onSaved={(next, close = true) => {
         setBootstrap(next)

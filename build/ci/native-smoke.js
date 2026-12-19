@@ -479,7 +479,7 @@
       await nativeClick(removeRow);
       await wait('delete row selected', () => removeRow.classList.contains('selected'));
       await nativeKeys('d');
-      await wait('delete confirmation', () => document.querySelector('.delete-confirm'));
+      await wait('delete confirmation', () => document.querySelector('.delete-confirm') && document.querySelector('.danger-button:enabled'));
       await nativeClick(document.querySelector('.danger-button'));
       await wait('deleted file disappears', () => !row('left', 'delete.txt'));
       checks.push('native d hotkey, confirmation, deletion and refresh');

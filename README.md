@@ -18,6 +18,8 @@ Wails + React 双端点文件管理器：两栏分别选择本机或保存的 Fl
 
 文件区 `Backspace` 返回上一级，无需选中；`d` 打开删除确认；`h` 计算 SHA-256。路径框、配置编辑器和终端保留原有文字输入键。`Ctrl+Shift+T` 切换默认/亮/暗主题，`Ctrl+Shift+L` 锁定保险库。
 
+删除前请核对确认框中的主机和路径。删除会永久移除所选项，目录包含全部子项，符号链接只删除链接本身。打开确认框和任务执行前各核对一次所选项的文件标识和元数据。如果同名项目被替换、元数据改变或无法读取可靠标识（例如远端禁止执行 stat），程序会停止删除。请刷新列表后重新选择。此检查只覆盖所选顶层项，不会锁定整个目录树，也无法阻止最后一次核对与删除之间的并发写入。远端哈希和删除任务使用独立 SSH 连接，取消任务时保留浏览连接。
+
 每栏持续运行本地或 SSH PTY，Shell 的 cd 与文件栏双向同步。运行程序、编辑未提交输入或尚未出现首次提示符时，程序拒绝向 PTY 注入 cd；回到提示符后再导航。导航保留为正常的 cd 命令记录，不人工擦行；界面错误显示在终端旁，不改动 Shell 的光标和历史输出。Windows 使用 PowerShell `-LiteralPath`，不发送 POSIX 命令。
 
 标准 GNU Bash 以真正的交互登录身份启动：参考 [kitty 的 ENV 集成](https://sw.kovidgoyal.net/kitty/shell-integration/)，短暂使用 POSIX 启动入口，在同一进程恢复普通 Bash 模式，再按 `/etc/profile` → 首个可读的 `.bash_profile` / `.bash_login` / `.profile` 顺序加载配置。`shopt login_shell` 保持启用，正常 `exit`/`logout` 由 Bash 自己执行 `.bash_logout`；不会再进入错误的非 login 配置分支。保留别名、函数、Shell 选项和原 ENV/HISTFILE 的 unset/空值/字面值，是否读取 `.bashrc` 仍由用户 profile 决定，不额外重复加载或去重 PATH。用户显式设置的 `POSIXLY_CORRECT` / `SHELLOPTS=posix` 不会被静默清除，此特殊启动模式明确报自动目录同步不支持。

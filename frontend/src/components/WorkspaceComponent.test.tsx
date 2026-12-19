@@ -17,6 +17,7 @@ vi.mock('../api', () => ({
     changeEndpoint: vi.fn(),
     setTheme: vi.fn(),
     queueHash,
+    prepareDelete: vi.fn(async () => 'confirmed-version'),
     queueDelete,
     queueCommand: vi.fn(),
     cancelJob: vi.fn(),
@@ -99,8 +100,10 @@ describe('Workspace refresh integration', () => {
     await waitFor(() => expect(queueHash).toHaveBeenCalledWith('left', '/left/left.txt', 1))
     fireEvent.keyDown(document.body, { key: 'd' })
     expect(await screen.findByText('确认删除')).toBeInTheDocument()
-    fireEvent.click(document.querySelector('.danger-button')!)
-    expect(queueDelete).toHaveBeenCalledWith('left', '/left/left.txt', false, 1)
+    const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: '删除' })
+    await waitFor(() => expect(confirm).toBeEnabled())
+    fireEvent.click(confirm)
+    expect(queueDelete).toHaveBeenCalledWith('left', '/left/left.txt', false, 1, 'confirmed-version')
   })
 
   it('drops across panes onto the hovered directory without selecting page text', async () => {
