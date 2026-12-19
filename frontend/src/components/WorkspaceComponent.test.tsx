@@ -86,7 +86,9 @@ describe('Workspace refresh integration', () => {
   it('navigates to the active pane parent with no selected row', async () => {
     render(<Workspace initial={initial} onLock={() => {}} />)
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
-    fireEvent.keyDown(document.body, { key: 'Backspace' })
+    const viewport = document.querySelector<HTMLElement>('.file-viewport')!
+    viewport.focus()
+    fireEvent.keyDown(viewport, { key: 'Backspace' })
     await waitFor(() => expect(list).toHaveBeenCalledTimes(3))
     expect(list).toHaveBeenLastCalledWith('left', '本机', '/', 2)
   })

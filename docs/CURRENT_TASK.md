@@ -1,5 +1,13 @@
 # 当前交付游标
 
+## 当前批次：文件栏拖放与快捷键焦点收紧
+
+基于 `2d2b6ddfa8dccdcda11d66ba65c8f41ca0988bac`，本批修复两个仍可从主流程直接复现的交互边界。跨栏拖放只接受另一栏真正的 `.file-viewport`，目录行使用该目录，列表空白使用当前目录，工具栏、状态栏、终端、分隔条和普通文件行均拒绝。`Backspace`、`d`、`h` 只在文件列表或其行获得焦点后处理，路径框、终端、任务栏、配置页和页面 body 不再继承文件操作；点击文件列表空白会明确取得焦点，因而无选中项也能返回上级。
+
+已调整 `Workspace.tsx`、`Workspace.test.tsx`、`WorkspaceNavigation.test.tsx`、`WorkspaceTerminalRace.test.tsx` 和 `FilePaneVirtualization.test.tsx`，并通过 GitHub-hosted run `50535611506`。该 run 的源码、Go/前端测试、三个真实 SSH 分片、macOS arm64 原生窗口、打包和解包后二进制复验均成功，候选提交为 `da8682479de8b6f74d78f5365ab7a5f3a45f2123`。公开候选二进制 SHA-256 为 `76afce8b0eac9a53984e067b1f601924c7525d2c0de969fa8284b710c3723d88`，证据目录为 `/Volumes/micron512g/tmp-project/codex-artifacts/dragfm-gui/issue3-dragfocus-da86824`，本机复制工件位于 `dist/candidates/da86824/`。PR 继续保持 draft，不合并、不发布、不扩展其他平台架构；下一步是等待用户验证 macOS arm64 成品。
+
+本批走读同时确认，受保护本机目标的 sudo 批准已经写入任务范围 `transferAccess.files[TargetPull]`，后续 relay 通过 `fileOperation` 使用同一个 `SudoLocal`，不是旧版的普通 `Local`。未知退出或 partial 清理失败仍保留源并停止换方法，避免扩大权限或重复写入。
+
 ## 当前增量：无痕 PTY 导航与统一 SSH 会话语义
 
 本增量处理用户反复反馈的终端路径残留和配置页概念混乱。文件栏改变路径时，Bash、Zsh、fish PTY 不再把 `cd -- '绝对路径'` 写入可见 transcript，而是把经过端点解析的绝对路径写入任务范围的临时控制文件，在下一个真实 Shell 提示符由 Shell 自己执行 `cd`，随后删除控制文件并发送新的 cwd 标记。控制文件使用原子替换，路径末尾的换行由哨兵字节保留；正在编辑输入、运行程序、启动文件尚未完成或控制文件写入失败时仍拒绝导航并保留原 Shell 状态。未知 POSIX Shell 继续使用原有安全回退。新增回归覆盖 Bash/Zsh 特殊路径和无可见 `cd` 残留。

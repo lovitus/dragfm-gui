@@ -19,7 +19,11 @@ type DragState = { pane: PaneID; entry: FileEntry; x: number; y: number }
 type DeleteDialog = { pane: PaneID; entry: FileEntry; connectionID: number; version?: string; error?: string; submitting?: boolean }
 
 export function resolveDropTarget(under: HTMLElement | null, sourcePane: PaneID, panePaths: Record<PaneID, string>): { pane: PaneID; directory: string } | null {
-  const paneElement = under?.closest<HTMLElement>('[data-drop-root][data-pane]')
+  // Only the scrollable file viewport is a drop surface.  The pane itself
+  // also contains a toolbar, status bar, terminal and resize handle; using a
+  // broad pane selector here would silently turn those controls into a drop
+  // target for the currently open directory.
+  const paneElement = under?.closest<HTMLElement>('.file-viewport[data-drop-root][data-pane]')
   const destinationPane = paneElement?.dataset.pane as PaneID | undefined
   if (!destinationPane || destinationPane === sourcePane) return null
   const row = under?.closest<HTMLElement>('.file-row')
@@ -27,19 +31,20 @@ export function resolveDropTarget(under: HTMLElement | null, sourcePane: PaneID,
   return { pane: destinationPane, directory: row?.dataset.dropDirectory || panePaths[destinationPane] }
 }
 
-function fileListFocused(target: EventTarget | null, allowUnfocused: boolean): boolean {
-  // A path change remounts the viewport and may leave focus on the body.
-  const focus = target === document.body ? document.activeElement : target
-  if (focus === document.body) return allowUnfocused
+function fileListFocused(target: EventTarget | null): boolean {
+  // Keyboard file actions are scoped to the actual file viewport.  A blank
+  // viewport click focuses that element (see FilePane); body, task controls,
+  // terminal and path inputs must never inherit file-manager shortcuts.
+  const focus = target instanceof Element && target !== document.body ? target : document.activeElement
   return focus instanceof Element && !isEditingTarget(focus) && !!focus.closest('.file-viewport')
 }
 
 export function shouldNavigateOnBackspace(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'metaKey' | 'target'>, modalOpen: boolean): boolean {
-  return !modalOpen && event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && fileListFocused(event.target, true)
+  return !modalOpen && event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && fileListFocused(event.target)
 }
 
 export function fileShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'metaKey' | 'target' | 'repeat'>, modalOpen: boolean): 'delete' | 'hash' | null {
-  if (modalOpen || event.repeat || event.ctrlKey || event.altKey || event.metaKey || !fileListFocused(event.target, false)) return null
+  if (modalOpen || event.repeat || event.ctrlKey || event.altKey || event.metaKey || !fileListFocused(event.target)) return null
   if (event.key.toLowerCase() === 'd') return 'delete'
   if (event.key.toLowerCase() === 'h') return 'hash'
   return null

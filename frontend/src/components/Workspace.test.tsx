@@ -4,15 +4,20 @@ import { fileShortcut, resolveDropTarget, shouldNavigateOnBackspace } from './Wo
 
 describe('cross-pane drop targeting', () => {
   it('drops on the exact directory row', () => {
-    document.body.innerHTML = `<section class="file-pane" data-pane="right"><div data-drop-root data-pane="right"><div class="file-row" data-drop-directory="/srv/archive"><span id="name">archive</span></div></div></section>`
+    document.body.innerHTML = `<section class="file-pane" data-pane="right"><div class="file-viewport" data-drop-root data-pane="right"><div class="file-row" data-drop-directory="/srv/archive"><span id="name">archive</span></div></div></section>`
     const under = document.getElementById('name')
     expect(resolveDropTarget(under, 'left', { left: '/tmp', right: '/srv' })).toEqual({ pane: 'right', directory: '/srv/archive' })
   })
 
   it('uses the open directory over empty space and rejects the source pane', () => {
-    document.body.innerHTML = `<section class="file-pane" data-pane="right"><div data-drop-root data-pane="right" id="empty"></div></section><section class="file-pane" data-pane="left"><div data-drop-root data-pane="left" id="source"></div></section>`
+    document.body.innerHTML = `<section class="file-pane" data-pane="right"><div class="file-viewport" data-drop-root data-pane="right" id="empty"></div></section><section class="file-pane" data-pane="left"><div class="file-viewport" data-drop-root data-pane="left" id="source"></div></section>`
     expect(resolveDropTarget(document.getElementById('empty'), 'left', { left: '/tmp', right: '/srv' })).toEqual({ pane: 'right', directory: '/srv' })
     expect(resolveDropTarget(document.getElementById('source'), 'left', { left: '/tmp', right: '/srv' })).toBeNull()
+  })
+
+  it('does not treat a similarly marked non-viewport element as a drop surface', () => {
+    document.body.innerHTML = `<section class="file-pane" data-pane="right"><div data-drop-root data-pane="right" id="toolbar"></div></section>`
+    expect(resolveDropTarget(document.getElementById('toolbar'), 'left', { left: '/tmp', right: '/srv' })).toBeNull()
   })
 })
 
@@ -24,7 +29,10 @@ describe('Backspace navigation scope', () => {
       <div class="terminal-host"><textarea id="terminal"></textarea></div>
       <div class="cm-editor"><div contenteditable="true" id="editor"></div></div>`
     const event = (target: EventTarget | null, key = 'Backspace') => ({ key, target, ctrlKey: false, altKey: false, metaKey: false })
-    expect(shouldNavigateOnBackspace(event(document.body), false)).toBe(true)
+    expect(shouldNavigateOnBackspace(event(document.body), false)).toBe(false)
+    const viewport = document.querySelector<HTMLElement>('.file-viewport')!
+    viewport.focus()
+    expect(shouldNavigateOnBackspace(event(viewport), false)).toBe(true)
     expect(shouldNavigateOnBackspace(event(document.getElementById('row')), false)).toBe(true)
     expect(shouldNavigateOnBackspace(event(document.getElementById('row'), 'Delete'), false)).toBe(false)
     expect(shouldNavigateOnBackspace(event(document.getElementById('path')), false)).toBe(false)
@@ -57,8 +65,8 @@ describe('file shortcuts', () => {
 describe('file interaction boundaries', () => {
   it.each(['.terminal-host', '.pane-toolbar', '.split-handle', '.file-row'])('rejects release on %s', (selector) => {
     document.body.innerHTML = `<section class="file-pane" data-pane="right">
-      <div class="pane-toolbar"></div><div data-drop-root data-pane="right"><div class="file-row"></div></div>
-      <div class="split-handle"></div><div class="terminal-host"></div></section>`
+      <div class="pane-toolbar"></div><div class="file-viewport" data-drop-root data-pane="right"><div class="file-row"></div></div>
+      <div class="split-handle"></div><div class="terminal-host"></div><div class="pane-statusbar"></div></section>`
     const target = document.querySelector<HTMLElement>(selector)!
     expect(resolveDropTarget(target, 'left', { left: '/tmp', right: '/srv' }), 'DROP_OUTSIDE_DIRECTORY').toBeNull()
   })
