@@ -130,6 +130,34 @@ func TestLocalDestinationWritePreflight(t *testing.T) {
 	}
 }
 
+func TestSudoRiskApprovalBindsTargetEndpointToRelay(t *testing.T) {
+	app := New(filepath.Join(t.TempDir(), "unused.vault"))
+	app.mu.Lock()
+	app.eventSink = func(name string, value any) {
+		if name != "challenge" {
+			return
+		}
+		challenge := value.(ChallengeModel)
+		app.ResolveChallenge(challenge.ID, true, "", false)
+	}
+	app.mu.Unlock()
+
+	operation := transfer.Operation{
+		Source:      endpoint.NewLocal(),
+		Destination: endpoint.NewLocal(),
+		TargetPath:  filepath.Join(t.TempDir(), "protected", "payload"),
+	}
+	ctx, access := newTransferAccess(context.Background(), app, operation)
+	approve := app.transferApproval(filepath.Dir(operation.TargetPath), nil, operation, make(map[strategy.Direction]string))
+	err := approve(ctx, strategy.SudoRisk, strategy.Attempt{Direction: strategy.TargetPull, Elevated: true})
+	if err != nil {
+		t.Skipf("host does not provide passwordless sudo for this regression: %v", err)
+	}
+	if _, ok := access.files[strategy.TargetPull].(*endpoint.SudoLocal); !ok {
+		t.Fatalf("approved sudo endpoint was not bound to target relay: %#v", access.files[strategy.TargetPull])
+	}
+}
+
 type scriptedTCPProber struct {
 	results []struct {
 		duration time.Duration

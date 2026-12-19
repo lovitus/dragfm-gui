@@ -87,6 +87,29 @@ func localLoginCommand(shell, nonce string) (*exec.Cmd, string, error) {
 		if _, set := os.LookupEnv("POSIXLY_CORRECT"); set || strings.Contains(":"+os.Getenv("SHELLOPTS")+":", ":posix:") {
 			return nil, "", errors.New("Bash 自动目录同步不支持显式 POSIX 启动模式（POSIXLY_CORRECT / SHELLOPTS=posix）；未修改用户环境")
 		}
+		if runtime.GOOS == "darwin" {
+			realHome, ok := os.LookupEnv("HOME")
+			if !ok || realHome == "" {
+				var err error
+				realHome, err = os.UserHomeDir()
+				if err != nil {
+					return nil, "", err
+				}
+			}
+			directory, err := os.MkdirTemp("", "dragfm-bash-home-*")
+			if err != nil {
+				return nil, "", err
+			}
+			if err := os.WriteFile(filepath.Join(directory, ".bash_profile"), []byte(bashAppleStartup(nonce)), 0600); err != nil {
+				_ = os.RemoveAll(directory)
+				return nil, "", err
+			}
+			command := exec.Command(shell, "--login", "-i")
+			command.Env = overrideEnvironment(os.Environ(), map[string]string{
+				"HOME": directory, "__DRAGFM_REAL_HOME": realHome,
+			})
+			return command, directory, nil
+		}
 		file, err := os.CreateTemp("", "dragfm-bashrc-*")
 		if err != nil {
 			return nil, "", err
@@ -140,6 +163,23 @@ func localLoginCommand(shell, nonce string) (*exec.Cmd, string, error) {
 		command.Env = append(os.Environ(), "ENV="+path)
 		return command, path, nil
 	}
+}
+
+func overrideEnvironment(environment []string, values map[string]string) []string {
+	result := make([]string, 0, len(environment)+len(values))
+	for _, item := range environment {
+		name, _, ok := strings.Cut(item, "=")
+		if ok {
+			if _, replace := values[name]; replace {
+				continue
+			}
+		}
+		result = append(result, item)
+	}
+	for name, value := range values {
+		result = append(result, name+"="+value)
+	}
+	return result
 }
 
 type localPTY struct {

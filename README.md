@@ -28,7 +28,7 @@ sudo 密码、root 密码和私钥口令会逐行遮罩，直到下一个字段�
 
 标准 GNU Bash 以真正的交互登录身份启动：参考 [kitty 的 ENV 集成](https://sw.kovidgoyal.net/kitty/shell-integration/)，短暂使用 POSIX 启动入口，在同一进程恢复普通 Bash 模式，再按 `/etc/profile` → 首个可读的 `.bash_profile` / `.bash_login` / `.profile` 顺序加载配置。`shopt login_shell` 保持启用，正常 `exit`/`logout` 由 Bash 自己执行 `.bash_logout`；不会再进入错误的非 login 配置分支。保留别名、函数、Shell 选项和原 ENV/HISTFILE 的 unset/空值/字面值，是否读取 `.bashrc` 仍由用户 profile 决定，不额外重复加载或去重 PATH。用户显式设置的 `POSIXLY_CORRECT` / `SHELLOPTS=posix` 不会被静默清除，此特殊启动模式明确报自动目录同步不支持。
 
-**Apple 系统 `/bin/bash` 3.2 例外：**它禁用了上述 ENV 入口（[Ghostty 也明确排除该路径](https://github.com/ghostty-org/ghostty/blob/v1.4.0/src/termio/shell_integration.zig#L134-L146)），目前保留原 rcfile 兼容方式：交互环境可用，但不是原生 login 身份，不承诺自动 `.bash_logout`。不会自行安装或切换 Shell。Zsh 继续使用 `-l -i`，跟随用户启动文件改变的 `ZDOTDIR`，启动后不保留临时 ZDOTDIR；fish 不变。标准 GNU Bash 已在66774cc取得hosted六格旧红→新绿，且CI成品在真实Linux SSH上与相同TERM的普通登录采样一致；该结果不扩大为任意用户配置或Apple兼容分支等价，详见`docs/CURRENT_TASK.md`。
+**Apple 系统 `/bin/bash` 3.2：**它禁用了 GNU Bash 使用的 ENV 入口，因此采用临时 `HOME` 启动真正的 `--login -i`，在临时 `.bash_profile` 中恢复真实 HOME，再按系统规则加载用户的 `.bash_profile`、`.bash_login` 或 `.profile`。`shopt -q login_shell` 保持为真，退出时 Bash 也能按真实 HOME 处理 `.bash_logout`。临时 HOME 只存在于启动入口，最终 Shell 和子进程不会继承它。不会自行安装或切换 Shell。Zsh 继续使用 `-l -i`，跟随用户启动文件改变的 `ZDOTDIR`，启动后不保留临时 ZDOTDIR；fish 不变。标准 GNU Bash 已在66774cc取得hosted六格旧红→新绿，Apple Bash 登录身份和用户 profile 由本批新增回归与 macOS 原生 smoke 覆盖，详见 `docs/CURRENT_TASK.md`。
 
 cwd 同步消息使用每会话随机标记和 Base64 路径；Unix Shell 需要系统的 `base64` 命令。普通文件输出中的旧标记或其他会话标记不能解锁 GUI 导航。随机标记不是针对同一用户恶意程序的权限隔离。目录名的空白/控制字符不会被路径输入和同步协议悄悄删改。
 

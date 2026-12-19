@@ -46,6 +46,29 @@ unset __dragfm_profile
 ` + bashCWDHook(nonce)
 }
 
+// bashAppleStartup is used as the temporary HOME's .bash_profile on Apple's
+// Bash 3.2. A login shell must be allowed to perform its normal /etc/profile
+// and user-profile lookup. The wrapper only redirects HOME back to the real
+// account before sourcing the first real profile, then installs cwd tracking.
+// This keeps login_shell and .bash_logout semantics while avoiding --rcfile,
+// which would skip the user's login environment.
+func bashAppleStartup(nonce string) string {
+	return `__dragfm_real_home=${__DRAGFM_REAL_HOME-}
+if [ -z "$__dragfm_real_home" ]; then
+  printf '%s\n' 'dragfm: real HOME was not provided' >&2
+  return 1 2>/dev/null || exit 1
+fi
+export HOME="$__dragfm_real_home"
+for __dragfm_profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+  if [ -r "$__dragfm_profile" ]; then
+    . "$__dragfm_profile"
+    break
+  fi
+done
+unset __dragfm_profile __dragfm_real_home __DRAGFM_REAL_HOME
+` + bashCWDHook(nonce)
+}
+
 // zshStartup interposes only during startup. Each user file sees the user's
 // ZDOTDIR (including changes made by an earlier file), and the final shell and
 // its children never inherit the temporary wrapper directory.

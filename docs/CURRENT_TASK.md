@@ -4,11 +4,23 @@
 
 维护入口：`cmd/dragfm-wails`。旧 `cmd/dragfm-gui` 是保留的 Fyne 原型，不应作为新版验收入口。
 
-## 当前游标：配置编辑器中密码字段的完整遮罩
+## 当前游标：Apple Bash 交互登录环境
+
+本批修复 macOS `/bin/bash` 3.2 通过 `--noprofile --rcfile` 启动导致用户登录配置未加载、`login_shell` 为假且 `.bash_logout` 语义缺失的问题。原因是 Apple Bash 不支持 GNU Bash 的 ENV 入口。现在本机和远端 Darwin Bash 都使用真正的 `--login -i`，临时 HOME 只承载启动用的 `.bash_profile`，它在执行用户 profile 前恢复真实 HOME；远端变量统一为 `__DRAGFM_REAL_HOME`。临时目录在 PTY 关闭时清理，真实 HOME 不会改写。
+
+同批走读还修正了一个实际权限错误：本机目标目录触发 `SudoRisk` 后，批准创建的 `SudoLocal` 之前只保存在局部闭包，没有写入任务的 `transferAccess`。随后 controller relay 仍用普通 Local 写 `.dragfm-partial-*`，会复现远端传本机受保护 `/tmp` 目录的 `permission denied`。现在批准后立即绑定到 `TargetPull`，relay、预检和后续移动都复用这个任务范围的高权端点，重复的 SudoRisk 不再再次询问。该路径仍需 hosted 真实受保护目录回归，不能仅凭静态修复宣布通过。
+
+失败清单包括真实 profile 未执行、profile 重复加载、临时 HOME 泄漏到最终 Shell、`login_shell` 身份错误、cwd hook 丢失、`.bash_logout` 不执行以及远端变量大小写不一致。新增 Darwin 回归要求真实 profile 输出和 `shopt -q login_shell` 同时成立，macOS native smoke 使用 `/bin/bash` fixture，其他 Unix 继续使用 zsh fixture。旧候选 `2f7cced0a903a2a5ccd85bbf98e55b654fc4634b` 的回归会因非 login 身份失败，新候选必须在同一 hosted workflow 中取得红→绿证据。
+
+当前状态：完整候选已推送并启动 GitHub-hosted workflow。前一轮 macOS arm64 作业中 Apple Bash 回归本身已通过，旧红对照因 runner 的浅 checkout 缺少 `CANDIDATE_SHA` 父对象而提前退出。现在只修正 workflow 为显式抓取固定旧候选后再做对照，不改变产品测试预期。正式结果仍以 workflow 和隔离成品为准，PR 保持草稿，不合并、不发布、不扩展其他架构。
+
+## 历史游标：配置编辑器中密码字段的完整遮罩
 
 macOS arm64 隔离成品在 `0b6f7ab` 和 `a5c7dad` 均复现：以单个井号开头的密码和多行字段的后续行在保存重开及重新隐藏时可见。读回的合成配置与输入相同，未发起连接。原始证据保留在本批私有目录 `/Users/fanli/.codex/private/dragfm-issue3-ci-4242e15/a5c7dad/` 的 `.dragfm-native-draft-0b6f7ab-lybLVbEp` 与 `.dragfm-native-draft-a5c7dad-m1LuHOik`。
 
-按保存解析器的三个分区、条目及字段边界逐行遮罩，避免泄露后续行、遮住下一字段、改变物理行号或重写原始密码。旧版对照覆盖 sudo、root 和私钥口令，同时保留 11 个正常对照。下一步在同一 PR 核验旧行为失败、新行为通过以及隔离 Mac 成品。PR 保持草稿，不合并、不发布、不扩展架构。
+按保存解析器的三个分区、条目及字段边界逐行遮罩，避免泄露后续行、遮住下一字段、改变物理行号或重写原始密码。旧版对照覆盖 sudo、root 和私钥口令，同时保留 11 个正常对照。候选 `2f7cced0a903a2a5ccd85bbf98e55b654fc4634b` 的 GitHub-hosted 运行 `50511507370` 已通过测试、SSH 三组、Mac 构建、打包和解包原生验收。上一候选 `c618a88` 只因回归夹具的 `Element` 类型错误在前端构建失败，失败日志已保存在私有证据目录，未掩盖为产品失败。
+
+Mac 成品 `dist/candidates/2f7cced/dragfm-gui-darwin-arm64` SHA-256 为 `6325a5429e1acdac6ffc3bd6222dae9483f7d9876563b25332342a85b97ad49e`。本机隔离窗口对单个 `#` 开头值、多行值、私钥口令的隐藏、显示、再次隐藏和原文往返全部通过。发布包收据 SHA-256 为 `eedbbc2e0a52d8bdd944b2dd6a6a135ded79a0cfbc0810f3118d2781278be20b`。PR 保持草稿，不合并、不发布、不扩展架构。
 
 ## 历史游标：配置编辑器的草稿保护
 

@@ -182,6 +182,24 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
+      - name: Verify Apple Bash login profile behavior
+        run: go test -mod=vendor ./internal/endpoint -run '^TestAppleBashLoginProfileRetainsLoginIdentity$' -count=1
+      - name: Reproduce the previous Apple Bash login identity failure
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=2f7cced0a903a2a5ccd85bbf98e55b654fc4634b
+          git fetch --no-tags --depth=1 origin "$previous"
+          fixture="$RUNNER_TEMP/apple-bash-baseline"
+          mkdir -p "$fixture"
+          git archive "$previous" | tar -x -C "$fixture"
+          mkdir -p "$fixture/internal/endpoint"
+          git show HEAD:internal/endpoint/apple_bash_login_regression_test.go > "$fixture/internal/endpoint/apple_bash_login_regression_test.go"
+          code=0
+          (cd "$fixture" && go test -mod=vendor ./internal/endpoint -run '^TestAppleBashLoginProfileRetainsLoginIdentity$' -count=1) 2>&1 | tee "$RUNNER_TEMP/apple-bash-baseline.log" || code=$?
+          test "$code" = 1
+          grep -q 'Apple Bash did not retain login profile identity' "$RUNNER_TEMP/apple-bash-baseline.log"
       - run: ./build/build-wails-macos.sh dist
       - name: Install hosted-only native input dependency
         run: |

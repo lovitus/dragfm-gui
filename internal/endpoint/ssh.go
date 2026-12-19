@@ -788,8 +788,11 @@ func (r *Remote) remoteLoginCommand(ctx context.Context, shell, nonce string) (s
 		if err := write("bashrc", bashStartup(nonce)); err != nil {
 			return fail(err)
 		}
+		if err := write(".bash_profile", bashAppleStartup(nonce)); err != nil {
+			return fail(err)
+		}
 		// Decide on the remote machine, not the GUI platform. The native Mac
-		// fixture (and system Bash aliases) must retain Apple's rcfile path.
+		// fixture (and system Bash aliases) must retain Apple's login semantics.
 		command := `{
 command -v printenv >/dev/null || { printf '%s\n' 'Bash login integration requires printenv' >&2; exit 1; }
 __DRAGFM_BASH_ENV_SET=false
@@ -819,7 +822,7 @@ unset __dragfm_name __dragfm_value __dragfm_posix
 __dragfm_shell=$(command -v ` + shellQuote(shell) + `) || exit 1
 __dragfm_system=$(uname -s) || exit 1
 if [ "$__dragfm_shell" -ef /bin/bash ] && [ "$__dragfm_system" = Darwin ]; then
-  exec ` + shellQuote(shell) + " --noprofile --rcfile " + shellQuote(rc) + ` -i
+  __DRAGFM_REAL_HOME=$HOME HOME=` + shellQuote(directory) + ` exec ` + shellQuote(shell) + ` --login -i
 fi
 unset __dragfm_shell __dragfm_system
 export __DRAGFM_BASH_ENV_SET __DRAGFM_BASH_HISTFILE_SET __DRAGFM_BASH_INHERIT_ERREXIT

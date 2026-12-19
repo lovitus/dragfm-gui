@@ -358,10 +358,10 @@
       await nativeClick(pane('left').querySelector('.xterm-screen'));
       await nativeText('native_profile_probe');
       await nativeKeys('enter');
-      await wait('actual zsh profile function and variable', () => terminalOutput.left.includes('\r\nPROFILE=profile-loaded\r\n'));
+      await wait('actual login profile function and variable', () => terminalOutput.left.includes(`\r\nPROFILE=${plan.profileCheck}\r\n`));
       const lastRenderedLine = (which) => [...pane(which).querySelectorAll('.xterm-rows > div')].map((item) => item.textContent.replaceAll('\u00a0', ' ').trimEnd()).filter(Boolean).at(-1);
       await wait('rendered complete zsh prompt', () => lastRenderedLine('left') === 'NATIVE>');
-      checks.push('OS terminal input executes actual zprofile variable/zshrc function; complete rendered prompt');
+      checks.push('OS terminal input executes the configured login profile function; complete rendered prompt');
       const recoveryStart = terminalOutput.left.length;
       const recoverySequence = cwd.left.sequence;
       // Leave a real readline/ZLE edit pending. File navigation must not

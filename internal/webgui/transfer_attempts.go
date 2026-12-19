@@ -986,6 +986,14 @@ func (a *App) transferApproval(protectedDirectory string, setSudo func(*endpoint
 		if err := candidate.Check(ctx); err != nil {
 			return fmt.Errorf("sudo 验证失败，源文件未修改: %w", err)
 		}
+		// When the job owns a transferAccess, the approved endpoint must be
+		// installed into that job before the controller relay runs. Keeping it
+		// only in the local closure below leaves relay on the ordinary Local
+		// endpoint and reproduces permission denied on protected destinations.
+		if access := accessFor(ctx); access != nil {
+			access.files[strategy.TargetPull] = candidate
+			access.approved[strategy.TargetPull] = true
+		}
 		if setSudo != nil {
 			setSudo(candidate)
 		}
