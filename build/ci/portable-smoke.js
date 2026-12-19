@@ -20,7 +20,28 @@
     Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, value);
     element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
   };
-  const key = (element, value, code) => element.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: value, code: value, keyCode: code, which: code }));
+  const key = (element, value, code) => element.dispatchEvent(new KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, key: value,
+    code: value.length === 1 && /[a-z]/i.test(value) ? `Key${value.toUpperCase()}` : value,
+    keyCode: code, which: code,
+  }));
+  // Older WebKit and some WebView2 builds ignore part of the PointerEvent
+  // constructor dictionary. Define the same values explicitly so the hosted
+  // renderer receives the event shape that a real mouse gesture supplies.
+  const pointerEvent = (type, init) => {
+    const event = new PointerEvent(type, { bubbles: true, cancelable: true });
+    for (const [name, value] of Object.entries(init)) {
+      try { Object.defineProperty(event, name, { configurable: true, value }); } catch { /* native readonly fields */ }
+    }
+    return event;
+  };
+  const dispatchPointer = (target, type, init) => target.dispatchEvent(pointerEvent(type, init));
+  const activateRow = (element, pointerID = 9) => {
+    const point = hit(element);
+    const init = { pointerId: pointerID, pointerType: 'mouse', button: 0, buttons: 1, clientX: point.x, clientY: point.y, detail: 1 };
+    dispatchPointer(point.target, 'pointerdown', init);
+    dispatchPointer(point.target, 'pointerup', { ...init, buttons: 0 });
+  };
   const button = (text) => [...document.querySelectorAll('button')].find((e) => e.textContent.trim() === text);
   const hit = (element) => {
     const r = element.getBoundingClientRect();
@@ -85,11 +106,11 @@
       const transfer = async (name, choice) => {
         const source = hit(await wait('source row', () => row('left', name)));
         const destination = hit(await wait('destination row', () => row('right', 'archive')));
-        const init = { bubbles: true, cancelable: true, button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', clientX: source.x, clientY: source.y };
-        source.target.dispatchEvent(new PointerEvent('pointerdown', init));
-        window.dispatchEvent(new PointerEvent('pointermove', { ...init, clientX: destination.x, clientY: destination.y }));
+        const init = { button: 0, buttons: 1, pointerId: 1, pointerType: 'mouse', clientX: source.x, clientY: source.y, detail: 1 };
+        dispatchPointer(source.target, 'pointerdown', init);
+        dispatchPointer(source.target, 'pointermove', { ...init, clientX: destination.x, clientY: destination.y });
         await wait('visible drag highlight', () => row('right', 'archive').classList.contains('drop-target'));
-        window.dispatchEvent(new PointerEvent('pointerup', { ...init, buttons: 0, clientX: destination.x, clientY: destination.y }));
+        dispatchPointer(destination.target, 'pointerup', { ...init, buttons: 0, clientX: destination.x, clientY: destination.y });
         const action = await wait('transfer confirmation', () => [...document.querySelectorAll('.choice-button')].find((e) => e.querySelector('strong')?.textContent === choice));
         const previous = new Set((await api.JobSnapshot()).map((j) => j.id));
         action.click();
@@ -101,7 +122,7 @@
       await transfer('source.txt', '移动并覆盖');
       await wait('moved source removed', () => !row('left', 'source.txt'));
       checks.push('coordinate-hit-tested native copy and overwrite move');
-      const hash = await wait('hash row', () => row('left', 'hash.txt')); hit(hash).target.click();
+      const hash = await wait('hash row', () => row('left', 'hash.txt')); activateRow(hash); hit(hash).target.click();
       await wait('hash selection', () => hash.classList.contains('selected')); key(hash, 'h', 72);
       await wait('actual SHA256', async () => (await api.JobSnapshot()).some((j) => j.state === 'succeeded' && j.message.includes(p.hash)));
       const remove = await wait('delete row', () => row('left', 'delete.txt')); hit(remove).target.click();

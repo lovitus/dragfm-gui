@@ -4,13 +4,23 @@
 
 维护入口：`cmd/dragfm-wails`。旧 `cmd/dragfm-gui` 是保留的 Fyne 原型，不应作为新版验收入口。
 
-## 当前游标：手动刷新必须清除旧选中项并抢占自动刷新
+## 当前游标：修正跨平台原生验收输入，重新取得六平台真实窗口证据
+
+候选 `e02da70ab49c6387df2eb4bb055531ec2634fd20` 的唯一 macOS arm64 hosted workflow `50474722643` 已返回 `completed/success`。随后触发的六平台 native workflow `50486016136` 中六个平台均完成构建和窗口启动，但原生 smoke 在跨 WebView 合成输入处失败。Linux、Windows 和 macOS Intel 停在 `visible drag highlight`，macOS arm64 停在 `delete dialog`。失败证据显示不是编译或窗口启动失败。根因是 `portable-smoke.js` 直接用 PointerEvent 构造器，部分 WebKit/WebView2 不保留 `buttons` 和事件目标，且 `.click()` 不改变活动文件栏焦点。当前修复让验收入口显式覆盖 PointerEvent 字段、沿源/目标节点传播按下/移动/释放，并用同一原生事件模型激活哈希行；不放宽产品的拖动中断保护。
+
+原候选的同源二进制、Mac 归档、源码归档、脱敏测试证据、PROVENANCE、原生收据和最终解包收据仍归档到 `dist/candidates/e02da70/`。本批只改 hosted native smoke 输入适配和事实游标，未在本机重编译、重签名或覆盖用户保险库。修复完成后将以一个完整候选重新运行 GitHub-hosted 六平台 native workflow，再按平台收取二进制和原生证据；PR #4 继续保持 open/draft，不合并、不发布。
+
+Issue #3 A–P 仍不能全部勾选。当前 hosted 技术验收已通过，但用户自己的 shell 插件、终端滚动历史边界、深跳板/SOCKS/Hans 真实拓扑、控制机零落盘的 OS 级追踪和目标机器权限环境仍属于未验边界。以下历史游标保留旧候选事实，不把旧候选的本机观察移记为当前候选证据。
+
+## 历史游标：手动刷新必须清除旧选中项并抢占自动刷新
 
 上一候选 `e654cd2d794f6cb2d3ee1e63dfb995ceb7c3fe38` 的 workflow `50470077333` 中，普通测试、三组 SSH、Mac arm64 构建和打包均成功。真正解包后的 Mac 原生验收在删除后刷新阶段失败，唯一失败断言是 `unselected refreshed file list`。失败日志已保存于 `/Users/fanli/.codex/private/dragfm-issue3-ci-4242e15/e654cd2-failed.log`，二进制与解包二进制 SHA 完全一致，因此不是打包字节差异。
 
 根因是手动刷新与自动完成刷新同时发生时，旧实现看到 `listingInFlight` 就直接返回。用户点击刷新既没有启动自己的读取，也没有保证清除旧选中项，导致文件列表重新显示后仍保留 `.selected`。本批让手动刷新强制取得新 revision，清除选中项并使旧自动请求失效。新增回归覆盖“选中→自动刷新挂起→手动刷新→选中项清除”，同时保留自动刷新挂起期间用户新选择的行为。旧实现已在回归中先红，修复后已绿。前端和类型构建仅作开发期快速检查，正式验收仍以 GitHub-hosted workflow 为准。
 
-当前工作树包含本批产品修复、回归测试和本游标文档，尚未形成新提交。下一步是将它们合并到现有完整候选并精确更新 PR #4，随后只跟踪该候选的 GitHub-hosted 主链，重点取得真正解包 Mac 验收的绿证据。PR 保持 draft，不合并、不发布、不扩展其他平台架构。Issue #3 A–P 仍未全部结案，Apple Bash 登录差异、控制机零落盘 OS 级追踪和真实用户终端环境继续明确为未验边界。
+本批产品修复、回归测试已合并为一个完整候选并推送到 PR #4。交付游标本身保留为工作树中的事实记录，不另造结果提交。下一步是取得该候选真正解包 Mac 验收的 hosted 绿证据。PR 保持 draft，不合并、不发布、不扩展其他平台架构。Issue #3 A–P 仍未全部结案，Apple Bash 登录差异、控制机零落盘 OS 级追踪和真实用户终端环境继续明确为未验边界。
+
+候选已形成并推送为 `e02da70ab49c6387df2eb4bb055531ec2634fd20`，远端分支已核对为同一 SHA。按全局规则使用 `/Users/fanli/.codex/tools/github-run-status.sh` 以该 SHA 查找并等待 workflow，多次尝试并切换脚本允许的 workflow 选择参数后，都卡在脚本内部的 `gh run list`，没有返回 run ID、终态或失败日志。`gh auth status` 和一次性 API 额度检查正常，因此当前只记录为 GitHub CLI run 查找阻塞，不判产品或 CI 失败，也不改用禁止的等价状态查询。下一步是网络/CLI 恢复后继续同一 SHA 的状态脚本，不重推、不重触发、不覆盖旧证据。
 
 ## 当前游标：SSH 登录账号使用 fish 时启动正确的交互 Shell
 
