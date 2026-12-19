@@ -259,6 +259,17 @@ func TestHostedLocalRemoteSOCKSAndJumpRoutes(t *testing.T) {
 	}
 	assertRemoteFile(t, ctx, target, socksTarget, "local to remote through SOCKS\n")
 
+	remotePullSource := target.Join(remoteRoot, "socks-pull-source.txt")
+	writeRemoteFile(t, ctx, target, remotePullSource, "remote to local through SOCKS\n")
+	localPullTarget := filepath.Join(localRoot, "socks-pull-source.txt")
+	pullOperation := transfer.Operation{Source: target, Destination: local, SourcePath: remotePullSource, TargetPath: localPullTarget}
+	if err := app.runLocalSOCKSPool(ctx, pullOperation, target, strategy.TargetPull); err != nil {
+		t.Fatalf("remote→local SOCKS route: %v", err)
+	}
+	if contents, err := os.ReadFile(localPullTarget); err != nil || string(contents) != "remote to local through SOCKS\n" {
+		t.Fatalf("remote→local SOCKS contents=%q err=%v", contents, err)
+	}
+
 	relayRoute, relayKeys := openSSHRoute(t, relaySpec)
 	relay := hostFromRoute("local-relay", "local-relay", relayRoute, relayKeys)
 	app.document.Keys = append(app.document.Keys, relayKeys...)
@@ -277,6 +288,22 @@ func TestHostedLocalRemoteSOCKSAndJumpRoutes(t *testing.T) {
 	assertRemoteFile(t, ctx, target, jumpTarget, "local to remote through SSH relay\n")
 	if cached := app.cachedRelayLocked("local", target.Name()); cached != relay.ID {
 		t.Fatalf("local relay cache=%q want=%q", cached, relay.ID)
+	}
+
+	jumpPullSource := target.Join(remoteRoot, "jump-pull-move-source.txt")
+	writeRemoteFile(t, ctx, target, jumpPullSource, "remote to local through cached SSH relay\n")
+	localMoveTarget := filepath.Join(localRoot, "jump-pull-move-source.txt")
+	moveOperation := transfer.Operation{
+		Source: target, Destination: local, SourcePath: jumpPullSource, TargetPath: localMoveTarget, Move: true,
+	}
+	if err := app.runLocalJumpPool(ctx, moveOperation, target, strategy.TargetPull); err != nil {
+		t.Fatalf("remote→local cached SSH relay move: %v", err)
+	}
+	if contents, err := os.ReadFile(localMoveTarget); err != nil || string(contents) != "remote to local through cached SSH relay\n" {
+		t.Fatalf("remote→local cached SSH relay contents=%q err=%v", contents, err)
+	}
+	if _, err := target.Stat(ctx, jumpPullSource); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("remote→local move retained source: %v", err)
 	}
 }
 
