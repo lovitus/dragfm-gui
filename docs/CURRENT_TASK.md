@@ -6,9 +6,9 @@
 
 ## 当前游标：修正跨平台原生验收输入，重新取得六平台真实窗口证据
 
-候选 `e02da70ab49c6387df2eb4bb055531ec2634fd20` 的唯一 macOS arm64 hosted workflow `50474722643` 已返回 `completed/success`。随后触发的六平台 native workflow `50486016136` 中六个平台均完成构建和窗口启动，但原生 smoke 在跨 WebView 合成输入处失败。Linux、Windows 和 macOS Intel 停在 `visible drag highlight`，macOS arm64 停在 `delete dialog`。失败证据显示不是编译或窗口启动失败。根因是 `portable-smoke.js` 直接用 PointerEvent 构造器，部分 WebKit/WebView2 不保留 `buttons` 和事件目标，且 `.click()` 不改变活动文件栏焦点。当前修复让验收入口显式覆盖 PointerEvent 字段、沿源/目标节点传播按下/移动/释放，并用同一原生事件模型激活哈希行；不放宽产品的拖动中断保护。
+候选 `e02da70ab49c6387df2eb4bb055531ec2634fd20` 的唯一 macOS arm64 hosted workflow `50474722643` 已返回 `completed/success`。随后触发的六平台 native workflow `50486016136` 中六个平台均完成构建和窗口启动，但原生 smoke 在跨 WebView 合成输入处失败。Linux、Windows 和 macOS Intel 停在 `visible drag highlight`，macOS arm64 停在 `delete dialog`。失败证据显示不是编译或窗口启动失败。根因是 `portable-smoke.js` 直接用 PointerEvent 构造器，部分 WebKit/WebView2 不保留 `buttons` 和事件目标，且 `.click()` 不改变活动文件栏焦点。当前批次将敏感的拖放、行选择、快捷键和确认点击改为由 GitHub-hosted runner 上的 PyAutoGUI 发送真实 OS 事件，窗口坐标由 Wails 窗口位置和 renderer 视口计算。表单填充、路径提交和终端粘贴仍属于 renderer automation，不能把这条链描述成完整人工键盘验收。产品拖动、焦点和删除保护未修改，也没有保留 DOM 合成输入回退。
 
-原候选的同源二进制、Mac 归档、源码归档、脱敏测试证据、PROVENANCE、原生收据和最终解包收据仍归档到 `dist/candidates/e02da70/`。本批只改 hosted native smoke 输入适配和事实游标，未在本机重编译、重签名或覆盖用户保险库。修复完成后将以一个完整候选重新运行 GitHub-hosted 六平台 native workflow，再按平台收取二进制和原生证据；PR #4 继续保持 open/draft，不合并、不发布。
+原候选的同源二进制、Mac 归档、源码归档、脱敏测试证据、PROVENANCE、原生收据和最终解包收据仍归档到 `dist/candidates/e02da70/`。本批只改 hosted native smoke 输入适配、跨平台 workflow 依赖和事实游标，未在本机重编译、重签名或覆盖用户保险库。提交后将以一个完整候选重新运行 GitHub-hosted 六平台 native workflow，再按平台收取二进制和原生证据；PR #4 继续保持 open/draft，不合并、不发布。
 
 Issue #3 A–P 仍不能全部勾选。当前 hosted 技术验收已通过，但用户自己的 shell 插件、终端滚动历史边界、深跳板/SOCKS/Hans 真实拓扑、控制机零落盘的 OS 级追踪和目标机器权限环境仍属于未验边界。以下历史游标保留旧候选事实，不把旧候选的本机观察移记为当前候选证据。
 
