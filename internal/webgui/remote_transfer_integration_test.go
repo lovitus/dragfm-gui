@@ -230,6 +230,56 @@ func TestRemoteTransferMethodsOnHostedFixtures(t *testing.T) {
 	}
 }
 
+func TestHostedLocalRemoteSOCKSAndJumpRoutes(t *testing.T) {
+	proxySpec := os.Getenv("DRAGFM_E2E_SOCKS_SPEC")
+	relaySpec := os.Getenv("DRAGFM_E2E_RELAY_SSH")
+	if proxySpec == "" || relaySpec == "" {
+		t.Skip("hosted SOCKS and SSH relay fixtures are required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	_, target, document := fixtureEndpoints(t)
+	local := endpoint.NewLocal()
+	app := New(filepath.Join(t.TempDir(), "unused.vault"))
+	defer app.Lock()
+	app.document = document
+	app.document.SOCKS = []config.SOCKSProxy{{ID: "local-proxy", Name: "local-proxy", Spec: proxySpec}}
+
+	remoteRoot := remoteTempDir(t, ctx, target)
+	defer target.Remove(context.Background(), remoteRoot, true)
+	localRoot := t.TempDir()
+	localSource := filepath.Join(localRoot, "socks-source.txt")
+	if err := os.WriteFile(localSource, []byte("local to remote through SOCKS\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	socksTarget := target.Join(remoteRoot, "socks-source.txt")
+	socksOperation := transfer.Operation{Source: local, Destination: target, SourcePath: localSource, TargetPath: socksTarget}
+	if err := app.runLocalSOCKSPool(ctx, socksOperation, target, strategy.SourcePush); err != nil {
+		t.Fatalf("local→remote SOCKS route: %v", err)
+	}
+	assertRemoteFile(t, ctx, target, socksTarget, "local to remote through SOCKS\n")
+
+	relayRoute, relayKeys := openSSHRoute(t, relaySpec)
+	relay := hostFromRoute("local-relay", "local-relay", relayRoute, relayKeys)
+	app.document.Keys = append(app.document.Keys, relayKeys...)
+	app.document.Hosts = append(app.document.Hosts, relay)
+	app.sessionSSH[relay.ID] = true
+
+	jumpSource := filepath.Join(localRoot, "jump-source.txt")
+	if err := os.WriteFile(jumpSource, []byte("local to remote through SSH relay\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	jumpTarget := target.Join(remoteRoot, "jump-source.txt")
+	jumpOperation := transfer.Operation{Source: local, Destination: target, SourcePath: jumpSource, TargetPath: jumpTarget}
+	if err := app.runLocalJumpPool(ctx, jumpOperation, target, strategy.SourcePush); err != nil {
+		t.Fatalf("local→remote SSH relay route: %v", err)
+	}
+	assertRemoteFile(t, ctx, target, jumpTarget, "local to remote through SSH relay\n")
+	if cached := app.cachedRelayLocked("local", target.Name()); cached != relay.ID {
+		t.Fatalf("local relay cache=%q want=%q", cached, relay.ID)
+	}
+}
+
 func openSSHRoute(t *testing.T, target string) (connector.Route, []config.PrivateKey) {
 	t.Helper()
 	args := []string{"-G", target}

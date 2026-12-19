@@ -53,6 +53,7 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 			attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.SCP, Run: func(ctx context.Context) error {
 				return runFlySSHSCP(ctx, remote, operation)
 			}})
+			a.appendLocalRouteAttempts(&attempts, operation, false)
 		}
 		if _, _, ok := remoteRemotePair(operation); ok {
 			for _, descriptor := range directRemotePlan(preflight, privateConnectionHosts(operation)) {
@@ -107,6 +108,7 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 	if !requiresSudo {
 		return attempts, a.transferApproval("", nil, operation, remoteSudo)
 	}
+	a.appendLocalRouteAttempts(&attempts, operation, true)
 	var elevated *endpoint.SudoLocal
 	attempts = append(attempts, strategy.Attempt{Tier: strategy.ControllerRelay, Direction: strategy.TargetPull, Elevated: true, Method: strategy.MemoryStream, Risk: strategy.SudoRisk, Run: func(ctx context.Context) error {
 		if access := accessFor(ctx); access != nil {
@@ -1439,7 +1441,7 @@ func randomTransferToken(size int) string {
 }
 
 func runRsync(ctx context.Context, remote *endpoint.Remote, operation transfer.Operation) error {
-	operation = fileOperation(ctx, operation)
+	operation = fileOperationKeepingRemote(ctx, operation, remote)
 	if _, err := operation.Destination.Stat(ctx, operation.TargetPath); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return errors.New("目标已存在，rsync 原子根路径跳过并改用流式合并")
 	}
@@ -1579,7 +1581,7 @@ func localRemotePair(operation transfer.Operation) (*endpoint.Remote, strategy.D
 }
 
 func runFlySSHSCP(ctx context.Context, remote *endpoint.Remote, operation transfer.Operation) error {
-	operation = fileOperation(ctx, operation)
+	operation = fileOperationKeepingRemote(ctx, operation, remote)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
