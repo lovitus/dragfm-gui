@@ -63,6 +63,33 @@ describe('configuration draft lifetime', () => {
     await waitFor(() => expect(backend.saveConfigTexts).toHaveBeenCalledWith(initial))
   })
 
+  it.each([
+    { field: 'sudo密码', body: '#fixture-leading', marker: 'MASK_LEADING_HASH' },
+    { field: 'root密码', body: 'fixture-first\n\nfixture-continuation', marker: 'MASK_CONTINUATION' },
+    { field: '口令', body: 'fixture-phrase\n#fixture-tail', marker: 'MASK_KEY_PHRASE' },
+  ])('masks all physical lines of $field until the next field', async ({ field, body, marker }) => {
+    const entry = field === '口令' ? '#私钥\n##key' : '##host\nuser@192.0.2.10:22'
+    const next = field === '口令' ? '###私钥\nvisible-key' : '###默认socks\nvisible-pool\n#私钥'
+    const source = `#主机\n${entry}\n###${field}\n${body}\n${next}\n#socks池\n##visible-pool\n192.0.2.20:1080`
+    backend.getConfigTexts.mockResolvedValue({ markdown: source })
+    render(<ConfigEditor onClose={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
+    const content = document.querySelector('.cm-content')!
+    const values = body.split('\n').filter(Boolean)
+    const checkMasked = () => {
+      expect(content.textContent, marker).not.toContain('fixture-')
+      expect(content.querySelectorAll('.secret-mask')).toHaveLength(values.length)
+      expect(content.textContent).toContain(next.split('\n')[1])
+      expect(content.textContent).toContain('192.0.2.20:1080')
+    }
+    checkMasked()
+    fireEvent.click(screen.getByText('显示密码'))
+    for (const value of values) expect(content.textContent).toContain(value)
+    fireEvent.click(screen.getByText('隐藏密码'))
+    checkMasked()
+    expect(EditorView.findFromDOM(content)!.state.doc.toString()).toBe(source)
+  })
+
   it('preserves edits made while a connection policy save is in flight', async () => {
     let finish!: (value: object) => void
     backend.setConnectionPolicy.mockReturnValue(new Promise((resolve) => { finish = resolve }))

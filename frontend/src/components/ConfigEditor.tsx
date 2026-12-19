@@ -34,8 +34,11 @@ export function secretRanges(document: string): SecretRange[] {
       offset += text.length + 1
       continue
     }
-    if (trimmed.startsWith('#')) {
-      if (!trimmed.startsWith('##')) section = trimmed
+    // Match ParseMarkdown: only the three exact section names and ## entries
+    // end a field. A single leading # can be part of the value itself.
+    const sectionHeader = trimmed === '#主机' || trimmed === '#私钥' || trimmed === '#socks池'
+    if (sectionHeader || trimmed.startsWith('##')) {
+      if (sectionHeader) section = trimmed
       metadata = false
       maskMetadataValue = false
       offset += text.length + 1
@@ -44,8 +47,9 @@ export function secretRanges(document: string): SecretRange[] {
     if (maskMetadataValue && trimmed !== '') {
       const leading = text.length - text.trimStart().length
       const trailing = text.trimEnd().length
+      // metadataValue joins every body line. Keep each replacement inline
+      // so CodeMirror retains physical line numbers and editable newlines.
       ranges.push({ from: offset + leading, to: offset + trailing })
-      maskMetadataValue = false
     } else if (section === '#socks池' && !metadata) {
       // Shorthand passwords may contain literal @, %, # and colons. The
       // final @ separates the address. SSH token quoting does not apply here.

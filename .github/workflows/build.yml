@@ -93,12 +93,12 @@ jobs:
       - name: Verify SSH PTY startup with a fish login account against the old behavior
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
         run: python3 build/ci/connection-consistency-contrast.py --case fish-pty
-      - name: Reproduce editor state loss and conflicting confirmations on the previous candidate
+      - name: Reproduce unmasked configuration values on the previous candidate
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
         shell: bash
         run: |
           set -euo pipefail
-          previous=0b6f7ab17278cb9617aa8df0644664cace07b283
+          previous=a5c7dadc004a1ff1b1cba1c6e83b93e80df5857d
           if [[ "$(git rev-parse "$CANDIDATE_SHA^")" != "$previous" ]]; then exit 0; fi
           fixture="$RUNNER_TEMP/config-draft-baseline"
           mkdir -p "$fixture"
@@ -113,12 +113,11 @@ jobs:
             [.testResults[].assertionResults[]] as $cases |
             [$cases[] | select(.status == "failed") | .failureMessages | join(" ")] as $failed |
             (.numRuntimeErrorTestSuites // 0) == 0 and (.unhandledErrors // [] | length) == 0 and
-            ($failed | length) == 4 and
-            ([$failed[] | select(contains("DRAFT_COLLIDING_CONFIRMATIONS"))] | length) == 1 and
-            ([$failed[] | select(contains("DRAFT_STALE_DISCARD"))] | length) == 1 and
-            ([$failed[] | select(contains("DRAFT_SELECTION_AND_UNDO"))] | length) == 1 and
-            ([$failed[] | select(contains("DRAFT_STALE_SAVE"))] | length) == 1 and
-            ([$cases[] | select(.status == "passed")] | length) == 7
+            ($failed | length) == 3 and
+            ([$failed[] | select(contains("MASK_LEADING_HASH"))] | length) == 1 and
+            ([$failed[] | select(contains("MASK_CONTINUATION"))] | length) == 1 and
+            ([$failed[] | select(contains("MASK_KEY_PHRASE"))] | length) == 1 and
+            ([$cases[] | select(.status == "passed")] | length) == 11
           ' "$report"
       - name: Test frontend
         shell: bash
