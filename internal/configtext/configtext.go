@@ -574,7 +574,7 @@ func Connections(document config.Document) string {
 		"# 每个物理行是一条连接；长路由不会软换行。SSH 主机也可作为已知跳板。",
 		"# 下面是可直接照着修改的脱敏示例；保留行首 # 时不会成为真实配置。",
 		`# ssh 深层主机 = uhome:"EXAMPLE_PASSWORD_2"@192.0.2.10:41122  uhome:"EXAMPLE_PASSWORD_3"@192.0.2.20:41122  uhome@192.0.2.30:41122 --keys ",,prikeyname1"`,
-		"# socks 示例代理 = user:pass@ip:port",
+		"# socks 示例代理 = EXAMPLE_PROXY_USER:EXAMPLE_PROXY_PASSWORD@192.0.2.60:1080",
 		"# disabled ssh 暂停使用 = user@192.0.2.10:22",
 		"# --keys 的逗号位置与跳数对齐；prikeyname1 是保险库 key 名，不是文件路径。",
 	)

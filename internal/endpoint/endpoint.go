@@ -2,11 +2,14 @@ package endpoint
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"strings"
 	"time"
 )
+
+var ErrPTYNavigationUnsupported = errors.New("PTY directory navigation is unsupported")
 
 type Kind string
 
@@ -93,6 +96,15 @@ type PTYSession interface {
 	Resize(rows, columns uint) error
 	Wait() error
 	Close() error
+}
+
+// PTYDirectoryNavigator changes the shell working directory without typing a
+// visible command into the user's transcript. Shells that support the
+// dragfm prompt hook apply the request at the next prompt. Older or unknown
+// shells may omit this interface and use the conservative visible-command
+// fallback in the GUI layer.
+type PTYDirectoryNavigator interface {
+	NavigateDirectory(context.Context, string) error
 }
 
 type PTYProvider interface {

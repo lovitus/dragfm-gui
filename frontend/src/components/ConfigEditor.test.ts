@@ -81,7 +81,7 @@ first:p@first@192.0.2.10:22  second:p\@second@[2001:db8::2]:2222  third@192.0.2.
   it('masks inline SSH/SOCKS passwords and optional password fields', () => {
     const source = `#主机
 ##host
-uhome:"EXAMPLE_PASSWORD_2"@1.2.3.4:41122
+uhome:"EXAMPLE_PASSWORD_2"@192.0.2.20:41122
 ###sudo密码
 sudo-secret
 ###root密码
@@ -96,13 +96,13 @@ visible-key-body
 -----END OPENSSH PRIVATE KEY-----
 #socks池
 ##pool
-user1:pass1@1.1.1.1:1080`
+EXAMPLE_PROXY_USER:EXAMPLE_PROXY_PASSWORD@192.0.2.60:1080`
     expect(maskedValues(source)).toEqual([
       '"EXAMPLE_PASSWORD_2"',
       'sudo-secret',
       'root-secret',
       'key-secret',
-      'pass1',
+      'EXAMPLE_PROXY_PASSWORD',
     ])
     expect(maskedValues(source)).not.toContain('visible-key-body')
   })

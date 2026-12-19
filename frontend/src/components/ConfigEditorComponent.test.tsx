@@ -97,7 +97,7 @@ describe('configuration draft lifetime', () => {
     await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
     fireEvent.click(screen.getByText('连接、池与缓存'))
     const row = await screen.findByRole('article', { name: 'test' })
-    fireEvent.click(within(row).getByRole('checkbox', { name: '允许作跳板' }))
+    fireEvent.click(within(row).getByRole('checkbox', { name: '启用' }))
     fireEvent.click(screen.getByText('文本配置'))
     // Real CodeMirror document transaction. This checks draft lifetime, not
     // native typing; production WebView/OS input has a separate hosted gate.

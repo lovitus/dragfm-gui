@@ -308,8 +308,6 @@ keyname1
 socksname1
 ###禁用
 true
-###允许跳板
-false
 ##有口令的私钥
 ###口令
 key-passphrase
