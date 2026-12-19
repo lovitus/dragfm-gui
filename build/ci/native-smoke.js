@@ -253,6 +253,10 @@
           await click(declineLocalSudo ? (event.allowSkip ? '取消任务' : '取消') : '继续');
           return;
         }
+        if (event.kind === 'confirm' && event.title.includes('临时传输监听')) {
+          await click('继续');
+          return;
+        }
         if (event.kind !== 'confirm-host-key' || !event.message.includes(plan.fingerprint) || plan.phase === 'changed-key') {
           challengeFailure = 'unexpected SSH authentication challenge';
           await api.ResolveChallenge(event.id, false, '', false);

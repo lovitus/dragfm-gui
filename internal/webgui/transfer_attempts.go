@@ -53,6 +53,11 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 			attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.SCP, Run: func(ctx context.Context) error {
 				return runFlySSHSCP(ctx, remote, operation)
 			}})
+			if localDirectEncryptedStreamSafe(preflight.Source) {
+				attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.EncryptedStream, Run: func(ctx context.Context) error {
+					return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, strategy.EncryptedStream)
+				}})
+			}
 			a.appendLocalRouteAttempts(&attempts, operation, false)
 		}
 		if _, _, ok := remoteRemotePair(operation); ok {
@@ -123,6 +128,15 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 		return err
 	}})
 	return attempts, a.transferApproval(protectedDirectory, func(candidate *endpoint.SudoLocal) { elevated = candidate }, operation, remoteSudo)
+}
+
+func localDirectEncryptedStreamSafe(source transfer.Manifest) bool {
+	for _, item := range source.Items {
+		if strings.ContainsAny(item.Relative, "\r\n") {
+			return false
+		}
+	}
+	return true
 }
 
 func directRemotePlan(preflight transfer.PreflightReport, privateHosts bool) []strategy.Attempt {
@@ -1047,9 +1061,15 @@ func (a *App) saveSudoPassword(ctx context.Context, name, password string) error
 // browsing, capability probes, SOCKS sorting, or relay discovery. If root SSH
 // is unavailable, the same attempt falls back to the scoped sudo helper.
 func (a *App) startTransferAgent(ctx context.Context, remote *endpoint.Remote, architecture string, elevated bool, sudoPassword string) (*remoteagent.Session, func() error, error) {
+	return a.startTransferAgentForSide(ctx, remote, architecture, elevated, sudoPassword, "")
+}
+
+func (a *App) startTransferAgentForSide(ctx context.Context, remote *endpoint.Remote, architecture string, elevated bool, sudoPassword string, explicitSide strategy.Direction) (*remoteagent.Session, func() error, error) {
 	if access := accessFor(ctx); access != nil && elevated {
 		side := strategy.SourcePush
-		if remote == access.original.Destination {
+		if explicitSide != "" {
+			side = explicitSide
+		} else if remote == access.original.Destination {
 			side = strategy.TargetPull
 		}
 		if err := strategy.Authorize(ctx, strategy.Attempt{Direction: side, Elevated: true}, sideRisk(side)); err != nil {
@@ -1083,7 +1103,11 @@ func (a *App) startTransferAgent(ctx context.Context, remote *endpoint.Remote, a
 	var rootErr error
 	host, configured := a.settingsFor(ctx).document.HostByName(remote.Name())
 	if configured && (host.RootUser != "" || len(host.RootKeyIDs) > 0) {
-		route, err := a.routeForHostContext(ctx, host)
+		route := remote.Route()
+		var err error
+		if len(route.Hops) == 0 {
+			route, err = a.routeForHostContext(ctx, host)
+		}
 		if err == nil {
 			route, err = a.rootRouteForHost(ctx, route, host)
 		}

@@ -1,17 +1,28 @@
 package webgui
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net"
+	"path"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/flyssh/flyssh/pkg/connector"
 	flysocks "github.com/flyssh/flyssh/pkg/socks"
 	"github.com/lovitus/dragfm-gui/internal/config"
 	"github.com/lovitus/dragfm-gui/internal/endpoint"
+	"github.com/lovitus/dragfm-gui/internal/remoteagent"
 	"github.com/lovitus/dragfm-gui/internal/routespec"
 	"github.com/lovitus/dragfm-gui/internal/strategy"
 	"github.com/lovitus/dragfm-gui/internal/transfer"
@@ -39,6 +50,14 @@ type localRouteFailure struct{ message string }
 
 func (e localRouteFailure) Error() string   { return e.message }
 func (e localRouteFailure) Retryable() bool { return true }
+
+var localRoutedMethods = []strategy.Method{
+	strategy.Rsync,
+	strategy.SCP,
+	strategy.EncryptedStream,
+	strategy.NcatTar,
+	strategy.MemoryStream,
+}
 
 func (a *App) appendLocalRouteAttempts(attempts *[]strategy.Attempt, operation transfer.Operation, sudoRisk bool) {
 	remote, direction, ok := localRemotePair(operation)
@@ -110,7 +129,7 @@ func (a *App) runLocalSOCKSPool(ctx context.Context, operation transfer.Operatio
 	})
 
 	for _, candidate := range candidates {
-		for _, method := range []strategy.Method{strategy.Rsync, strategy.SCP, strategy.MemoryStream} {
+		for _, method := range localRoutedMethods {
 			attempt := strategy.Attempt{Tier: strategy.SOCKSPool, RouteName: candidate.name, Direction: direction, Method: method}
 			err := strategy.Observe(ctx, attempt, func(ctx context.Context) error {
 				return a.runLocalRoutedMethod(ctx, operation, remote, direction, candidate.proxy, nil, method)
@@ -151,7 +170,7 @@ func (a *App) runLocalJumpPool(ctx context.Context, operation transfer.Operation
 	}
 	var attemptFailures []error
 	tryCandidate := func(candidate localRouteCandidate, hostID string) (bool, error) {
-		for _, method := range []strategy.Method{strategy.Rsync, strategy.SCP, strategy.MemoryStream} {
+		for _, method := range localRoutedMethods {
 			attempt := strategy.Attempt{Tier: strategy.JumpPool, RouteName: candidate.name, Direction: direction, Method: method}
 			err := strategy.Observe(ctx, attempt, func(ctx context.Context) error {
 				return a.runLocalRoutedMethod(ctx, operation, remote, direction, candidate.proxy, candidate.prefix, method)
@@ -225,10 +244,17 @@ func (a *App) runLocalJumpPool(ctx context.Context, operation transfer.Operation
 		if candidates[i].cached != candidates[j].cached {
 			return candidates[i].cached
 		}
+		// A cache is a deliberate low-exposure fast path. Once it has failed,
+		// however, the remaining pool is ranked by the measured TCP median as
+		// promised by the UI; a stale success timestamp must not make us choose
+		// a slower or newly-unreachable relay.
+		if candidates[i].rtt != candidates[j].rtt {
+			return candidates[i].rtt < candidates[j].rtt
+		}
 		if candidates[i].lastSuccess.IsZero() != candidates[j].lastSuccess.IsZero() {
 			return !candidates[i].lastSuccess.IsZero()
 		}
-		return candidates[i].rtt < candidates[j].rtt
+		return candidates[i].lastSuccess.After(candidates[j].lastSuccess)
 	})
 	for _, candidate := range candidates {
 		hostID := hostIDByName(settings.document, candidate.name)
@@ -257,7 +283,13 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 	if err != nil {
 		return retryableLocalRouteFailure(ctx, err)
 	}
-	defer connected.Close()
+	var cleanups []func() error
+	defer func() {
+		for index := len(cleanups) - 1; index >= 0; index-- {
+			_ = cleanups[index]()
+		}
+		_ = connected.Close()
+	}()
 	routed := operation
 	if direction == strategy.SourcePush {
 		routed.Destination = connected
@@ -265,6 +297,34 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 		routed.Source = connected
 	}
 	routed = fileOperationKeepingRemote(ctx, routed, connected)
+	if access := accessFor(ctx); access != nil {
+		remoteSide := strategy.TargetPull
+		if direction == strategy.TargetPull {
+			remoteSide = strategy.SourcePush
+		}
+		if access.files[remoteSide] != nil && !isLocalEndpoint(access.files[remoteSide]) {
+			var architecture strings.Builder
+			if err := connected.Exec(ctx, "uname -m", endpoint.ExecOptions{Stdout: &architecture}); err != nil {
+				return fmt.Errorf("探测路由远端高权架构: %w", err)
+			}
+			agent, cleanupAgent, err := a.startTransferAgentForSide(ctx, connected, strings.TrimSpace(architecture.String()), true, "", remoteSide)
+			if err != nil {
+				return fmt.Errorf("启动路由远端高权 agent: %w", err)
+			}
+			files, err := agent.OpenFiles(ctx)
+			if err != nil {
+				_ = cleanupAgent()
+				return fmt.Errorf("打开路由远端高权文件视图: %w", err)
+			}
+			cleanups = append(cleanups, cleanupAgent)
+			if remoteSide == strategy.SourcePush {
+				routed.Source = files
+			} else {
+				routed.Destination = files
+			}
+			routed.PreserveOwner = access.files[strategy.TargetPull] != nil
+		}
+	}
 	switch method {
 	case strategy.Rsync:
 		return runRsync(ctx, connected, routed)
@@ -273,9 +333,570 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 	case strategy.MemoryStream:
 		_, err := transfer.Run(ctx, routed)
 		return err
+	case strategy.EncryptedStream:
+		return a.runLocalEncryptedStream(ctx, routed, connected, direction)
+	case strategy.NcatTar:
+		// The controller is not a Linux transfer endpoint and must not silently
+		// claim that a local ncat/tar route was used. The real ncat strategy is
+		// retained for remote↔remote/Hans paths; local↔SSH falls through to the
+		// authenticated agent stream or controller relay below.
+		return errors.New("本机↔远端不支持控制机侧 tar+ncat 载体")
 	default:
 		return fmt.Errorf("本机↔远端路由不支持方法 %s", method)
 	}
+}
+
+// runLocalEncryptedStream uses the Linux helper only on the remote side and
+// carries the other side's archive over a pinned TLS channel reached through
+// the already-selected SSH route. This is the local↔SSH equivalent of the
+// remote↔remote encrypted stream: it works when SFTP is unavailable, keeps the
+// destination staged until the helper has acknowledged the archive, and then
+// reuses the ordinary SHA-256 move gate.
+func (a *App) runLocalEncryptedStream(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, direction strategy.Direction) (resultErr error) {
+	if access := accessFor(ctx); access != nil {
+		if err := strategy.Authorize(ctx, strategy.Attempt{Direction: direction, Method: strategy.EncryptedStream}, strategy.ListenRisk); err != nil {
+			return err
+		}
+	}
+	if remote == nil {
+		return errors.New("本机↔远端加密流缺少远端端点")
+	}
+	operation = fileOperationKeepingRemote(ctx, operation, remote)
+	before, err := transfer.SnapshotForOperation(ctx, operation)
+	if err != nil {
+		return err
+	}
+	if len(before.Items) == 0 {
+		return errors.New("加密流源清单为空")
+	}
+	if _, err := operation.Destination.Stat(ctx, operation.TargetPath); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return errors.New("目标已存在，加密流原子根路径跳过并改用控制机流式合并")
+	}
+	var architecture strings.Builder
+	if err := remote.Exec(ctx, "uname -m", endpoint.ExecOptions{Stdout: &architecture}); err != nil {
+		return fmt.Errorf("探测远端 agent 架构: %w", err)
+	}
+	remoteSide := strategy.TargetPull
+	if direction == strategy.TargetPull {
+		remoteSide = strategy.SourcePush
+	}
+	agent, cleanupAgent, err := a.startTransferAgentForSide(ctx, remote, strings.TrimSpace(architecture.String()), needsElevation(ctx, remoteSide, false), "", remoteSide)
+	if err != nil {
+		return fmt.Errorf("启动本机↔远端加密流 agent: %w", err)
+	}
+	defer finishAgentCleanup(&resultErr, cleanupAgent)
+
+	partial := operation.TargetPath + ".dragfm-partial-" + randomTransferToken(8)
+	if direction == strategy.SourcePush {
+		return a.runLocalEncryptedPush(ctx, operation, remote, agent, before, partial)
+	}
+	return a.runLocalEncryptedPull(ctx, operation, remote, agent, before, partial)
+}
+
+func (a *App) runLocalEncryptedPush(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, agent *remoteagent.Session, before transfer.Manifest, partial string) (retErr error) {
+	var activeJob string
+	var lastErr error
+	for _, port := range randomPorts(5) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		job, token := "local-stream-receive-"+randomTransferToken(8), randomTransferToken(32)
+		candidate, err := agent.ListenPortContext(ctx, "listen-receive", job, partial, token, operation.PreserveOwner, "", strconv.Itoa(port))
+		if err != nil {
+			lastErr = fmt.Errorf("远端监听端口 %d: %w", port, err)
+			continue
+		}
+		activeJob = job
+		conn, dialErr := dialLocalStream(ctx, remote, candidate, token)
+		connected := dialErr == nil
+		if dialErr == nil {
+			stopConnection := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			dialErr = writeEndpointArchive(ctx, conn, operation.Source, operation.SourcePath, before, operation)
+			if dialErr == nil {
+				dialErr = readArchiveAckContext(ctx, conn)
+			}
+			stopConnection()
+		}
+		if closeErr := connClose(conn); dialErr == nil {
+			dialErr = closeErr
+		}
+		if !connected {
+			if stopErr := stopLocalStreamListener(ctx, agent, activeJob); stopErr != nil {
+				return transfer.PreserveSource(errors.Join(dialErr, stopErr))
+			}
+		} else {
+			waitErr := agent.WaitContext(ctx, activeJob)
+			if dialErr == nil {
+				dialErr = waitErr
+			}
+		}
+		if dialErr == nil {
+			if err := operation.Destination.Rename(ctx, partial, operation.TargetPath, false); err != nil {
+				return err
+			}
+			return finishAcceleratedMove(ctx, operation, before, "本机↔远端加密流")
+		}
+		lastErr = dialErr
+		if !transfer.Retryable(dialErr) {
+			if discardErr := agent.DiscardPartialContext(ctx, partial); discardErr != nil {
+				return transfer.PreserveSource(errors.Join(dialErr, discardErr))
+			}
+			return dialErr
+		}
+		if stopErr := stopLocalStreamListener(ctx, agent, activeJob); stopErr != nil {
+			return transfer.PreserveSource(errors.Join(dialErr, stopErr))
+		}
+		if discardErr := agent.DiscardPartialContext(ctx, partial); discardErr != nil {
+			return transfer.PreserveSource(errors.Join(dialErr, discardErr))
+		}
+		activeJob = ""
+	}
+	if lastErr == nil {
+		lastErr = errors.New("本机↔远端加密流没有可用随机端口")
+	}
+	return lastErr
+}
+
+func (a *App) runLocalEncryptedPull(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, agent *remoteagent.Session, before transfer.Manifest, partial string) (retErr error) {
+	var lastErr error
+	for _, port := range randomPorts(5) {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		job, token := "local-stream-send-"+randomTransferToken(8), randomTransferToken(32)
+		listener, err := agent.ListenPortContext(ctx, "listen-send", job, operation.SourcePath, token, false, "", strconv.Itoa(port))
+		if err != nil {
+			lastErr = fmt.Errorf("远端发送端口 %d: %w", port, err)
+			continue
+		}
+		conn, dialErr := dialLocalStream(ctx, remote, listener, token)
+		connected := dialErr == nil
+		if dialErr == nil {
+			stopConnection := context.AfterFunc(ctx, func() { _ = conn.Close() })
+			dialErr = readEndpointArchive(ctx, conn, operation.Destination, partial, operation.PreserveOwner)
+			if dialErr == nil {
+				dialErr = writeArchiveAckContext(ctx, conn)
+			}
+			stopConnection()
+		}
+		if closeErr := connClose(conn); dialErr == nil {
+			dialErr = closeErr
+		}
+		if !connected {
+			if stopErr := stopLocalStreamListener(ctx, agent, listener.Job); stopErr != nil {
+				return transfer.PreserveSource(errors.Join(dialErr, stopErr))
+			}
+		} else {
+			waitErr := agent.WaitContext(ctx, listener.Job)
+			if dialErr == nil {
+				dialErr = waitErr
+			}
+		}
+		if dialErr == nil {
+			if err := operation.Destination.Rename(ctx, partial, operation.TargetPath, false); err != nil {
+				return err
+			}
+			return finishAcceleratedMove(ctx, operation, before, "本机↔远端加密流")
+		}
+		lastErr = dialErr
+		if !transfer.Retryable(dialErr) {
+			if removeErr := operation.Destination.Remove(ctx, partial, before.Items[0].Mode.IsDir()); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+				return transfer.PreserveSource(errors.Join(dialErr, removeErr))
+			}
+			return dialErr
+		}
+		if stopErr := stopLocalStreamListener(ctx, agent, listener.Job); stopErr != nil {
+			return transfer.PreserveSource(errors.Join(dialErr, stopErr))
+		}
+		if removeErr := operation.Destination.Remove(ctx, partial, before.Items[0].Mode.IsDir()); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			return transfer.PreserveSource(errors.Join(dialErr, removeErr))
+		}
+	}
+	if lastErr == nil {
+		lastErr = errors.New("本机↔远端加密流没有可用随机端口")
+	}
+	return lastErr
+}
+
+func dialLocalStream(ctx context.Context, remote *endpoint.Remote, listener remoteagent.Listener, token string) (net.Conn, error) {
+	if len(listener.Addresses) == 0 {
+		return nil, errors.New("远端 agent 未返回监听地址")
+	}
+	var raw net.Conn
+	var lastErr error
+	for _, address := range listener.Addresses {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		connection, err := dialSSHForward(ctx, remote, net.JoinHostPort(address, listener.Port))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw = connection
+		break
+	}
+	if raw == nil {
+		return nil, fmt.Errorf("SSH 到远端 agent 监听失败: %w", lastErr)
+	}
+	pin, err := hex.DecodeString(listener.Pin)
+	if err != nil || len(pin) != sha256.Size {
+		_ = raw.Close()
+		return nil, errors.New("远端 agent 证书 pin 无效")
+	}
+	tlsConn := tls.Client(raw, &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, // certificate is pinned below
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if len(state.PeerCertificates) != 1 {
+				return errors.New("远端 agent 返回了异常证书链")
+			}
+			digest := sha256.Sum256(state.PeerCertificates[0].Raw)
+			if !equalBytes(digest[:], pin) {
+				return errors.New("远端 agent 证书 pin 不匹配")
+			}
+			return nil
+		},
+	})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	if _, err := io.WriteString(tlsConn, token+"\n"); err != nil {
+		_ = tlsConn.Close()
+		return nil, err
+	}
+	var acknowledged [1]byte
+	if _, err := io.ReadFull(tlsConn, acknowledged[:]); err != nil || acknowledged[0] != 1 {
+		_ = tlsConn.Close()
+		return nil, errors.New("远端 agent 数据通道认证失败")
+	}
+	return tlsConn, nil
+}
+
+func dialSSHForward(ctx context.Context, remote *endpoint.Remote, address string) (net.Conn, error) {
+	type result struct {
+		conn net.Conn
+		err  error
+	}
+	results := make(chan result, 1)
+	go func() {
+		conn, err := remote.SSHClient().Dial("tcp", address)
+		results <- result{conn: conn, err: err}
+	}()
+	select {
+	case result := <-results:
+		return result.conn, result.err
+	case <-ctx.Done():
+		_ = remote.Close()
+		go func() {
+			result := <-results
+			if result.conn != nil {
+				_ = result.conn.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+}
+
+func connClose(conn net.Conn) error {
+	if conn == nil {
+		return nil
+	}
+	return conn.Close()
+}
+
+func stopLocalStreamListener(ctx context.Context, agent *remoteagent.Session, job string) error {
+	err := agent.StopListenerContext(ctx, job)
+	if err != nil && strings.Contains(err.Error(), "unknown listener job") {
+		// Wait removes a normally completed listener. A failed archive may
+		// therefore already have been joined before cleanup reaches this point.
+		return nil
+	}
+	return err
+}
+
+func readArchiveAckContext(ctx context.Context, reader io.Reader) error {
+	result := make(chan error, 1)
+	go func() {
+		var acknowledgement [1]byte
+		if _, err := io.ReadFull(reader, acknowledgement[:]); err != nil {
+			result <- fmt.Errorf("远端未确认完整归档: %w", err)
+			return
+		}
+		if acknowledgement[0] != 1 {
+			result <- errors.New("远端拒绝归档")
+			return
+		}
+		result <- nil
+	}()
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func writeArchiveAckContext(ctx context.Context, writer io.Writer) error {
+	result := make(chan error, 1)
+	go func() {
+		_, err := writer.Write([]byte{1})
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func equalBytes(left, right []byte) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	var diff byte
+	for index := range left {
+		diff |= left[index] ^ right[index]
+	}
+	return diff == 0
+}
+
+func writeEndpointArchive(ctx context.Context, writer io.Writer, source endpoint.Endpoint, root string, before transfer.Manifest, operation transfer.Operation) error {
+	gzipWriter := gzip.NewWriter(writer)
+	tarWriter := tar.NewWriter(gzipWriter)
+	for _, item := range before.Items {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name := item.Relative
+		if name == "" {
+			name = "."
+		}
+		header, err := localArchiveHeader(name, item)
+		if err != nil {
+			return err
+		}
+		if err := tarWriter.WriteHeader(header); err != nil {
+			return err
+		}
+		if !item.Mode.IsRegular() {
+			continue
+		}
+		reader, err := source.Open(ctx, item.SourcePath)
+		if err != nil {
+			return fmt.Errorf("打开源文件 %q: %w", item.SourcePath, err)
+		}
+		hash := sha256.New()
+		var extra [1]byte
+		written, copyErr := io.CopyN(io.MultiWriter(tarWriter, hash), reader, item.Size)
+		if copyErr != nil || written != item.Size {
+			_ = reader.Close()
+			return errors.Join(copyErr, transfer.ErrSourceChanged)
+		}
+		count, readErr := reader.Read(extra[:])
+		closeErr := reader.Close()
+		if count != 0 || (readErr != nil && !errors.Is(readErr, io.EOF)) || closeErr != nil {
+			return errors.Join(readErr, closeErr, transfer.ErrSourceChanged)
+		}
+		if item.SHA256 != "" && hex.EncodeToString(hash.Sum(nil)) != item.SHA256 {
+			return transfer.ErrSourceChanged
+		}
+		if operation.Progress != nil {
+			operation.Progress(transfer.Progress{Stage: "copy", Path: item.Relative, BytesDone: written, BytesTotal: before.Bytes, Method: "encrypted-stream"})
+		}
+	}
+	return errors.Join(tarWriter.Close(), gzipWriter.Close())
+}
+
+func localArchiveHeader(name string, item transfer.ManifestItem) (*tar.Header, error) {
+	header := &tar.Header{Name: name, Mode: int64(item.Mode.Perm()), Size: item.Size, ModTime: item.ModifiedTime(), Uid: int(item.UID), Gid: int(item.GID)}
+	switch {
+	case item.Mode.IsDir():
+		header.Typeflag = tar.TypeDir
+		header.Size = 0
+	case item.Mode&fs.ModeSymlink != 0:
+		header.Typeflag, header.Linkname, header.Size = tar.TypeSymlink, item.LinkTarget, 0
+	case item.Mode.IsRegular():
+		header.Typeflag = tar.TypeReg
+	default:
+		return nil, fmt.Errorf("加密流不支持特殊文件类型 %s", item.Mode.Type())
+	}
+	return header, nil
+}
+
+func readEndpointArchive(ctx context.Context, reader io.Reader, destination endpoint.Endpoint, target string, preserveOwner bool) (retErr error) {
+	gzipReader, err := gzip.NewReader(reader)
+	if err != nil {
+		return err
+	}
+	defer gzipReader.Close()
+	tarReader := tar.NewReader(gzipReader)
+	first, err := tarReader.Next()
+	if err != nil {
+		return fmt.Errorf("加密流归档缺少根成员: %w", err)
+	}
+	if first.Name != "." {
+		return errors.New("加密流归档根成员必须为 .")
+	}
+	if _, err := destination.Stat(ctx, target); err == nil {
+		return fs.ErrExist
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	seen := map[string]bool{".": true}
+	rootIsDir := first.Typeflag == tar.TypeDir
+	var directories []archiveDirectory
+	if rootIsDir {
+		if err := destination.MkdirAll(ctx, target, 0700); err != nil {
+			return err
+		}
+		copy := *first
+		directories = append(directories, archiveDirectory{path: target, header: &copy})
+	} else if err := receiveArchiveEntry(ctx, destination, target, first, tarReader, preserveOwner); err != nil {
+		return err
+	}
+	for {
+		header, nextErr := tarReader.Next()
+		if errors.Is(nextErr, io.EOF) {
+			break
+		}
+		if nextErr != nil {
+			return nextErr
+		}
+		if !rootIsDir {
+			return errors.New("非目录归档根成员不能包含子成员")
+		}
+		member, err := cleanArchiveMember(header.Name)
+		if err != nil || seen[member] {
+			return fmt.Errorf("无效或重复的归档成员 %q", header.Name)
+		}
+		seen[member] = true
+		memberParts := append([]string{target}, strings.Split(member, "/")...)
+		memberPath := destination.Join(memberParts...)
+		if err := ensureArchiveParents(ctx, destination, target, member); err != nil {
+			return err
+		}
+		if header.Typeflag == tar.TypeDir {
+			if err := destination.MkdirAll(ctx, memberPath, 0700); err != nil {
+				return err
+			}
+			copy := *header
+			directories = append(directories, archiveDirectory{path: memberPath, header: &copy})
+			continue
+		}
+		if err := receiveArchiveEntry(ctx, destination, memberPath, header, tarReader, preserveOwner); err != nil {
+			return err
+		}
+	}
+	if _, err := io.Copy(io.Discard, gzipReader); err != nil {
+		return err
+	}
+	for index := len(directories) - 1; index >= 0; index-- {
+		if err := restoreLocalArchiveMetadata(ctx, destination, directories[index].path, directories[index].header, preserveOwner); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type archiveDirectory struct {
+	path   string
+	header *tar.Header
+}
+
+func cleanArchiveMember(value string) (string, error) {
+	if value == "" || strings.ContainsRune(value, '\x00') || path.IsAbs(value) {
+		return "", errors.New("archive member is not relative")
+	}
+	clean := path.Clean(value)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", errors.New("archive member escapes root")
+	}
+	return clean, nil
+}
+
+func ensureArchiveParents(ctx context.Context, destination endpoint.Endpoint, root, member string) error {
+	parts := strings.Split(member, "/")
+	current := root
+	for _, part := range parts[:len(parts)-1] {
+		current = destination.Join(current, part)
+		entry, err := destination.Stat(ctx, current)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if err := destination.MkdirAll(ctx, current, 0700); err != nil {
+				return err
+			}
+			continue
+		}
+		if !entry.Mode.IsDir() || entry.Mode&fs.ModeSymlink != 0 {
+			return fmt.Errorf("归档父路径不是实际目录: %s", current)
+		}
+	}
+	return nil
+}
+
+func receiveArchiveEntry(ctx context.Context, destination endpoint.Endpoint, target string, header *tar.Header, reader io.Reader, preserveOwner bool) error {
+	switch header.Typeflag {
+	case tar.TypeReg, tar.TypeRegA:
+		if header.Size < 0 {
+			return errors.New("归档文件大小无效")
+		}
+		writer, err := destination.CreateAtomic(ctx, target, fs.FileMode(header.Mode).Perm())
+		if err != nil {
+			return err
+		}
+		committed := false
+		defer func() {
+			if !committed {
+				_ = writer.Abort()
+			}
+		}()
+		if _, err := io.CopyN(writer, reader, header.Size); err != nil {
+			return err
+		}
+		if err := writer.Commit(); err != nil {
+			return err
+		}
+		committed = true
+		if err := restoreLocalArchiveMetadata(ctx, destination, target, header, preserveOwner); err != nil {
+			return err
+		}
+		return nil
+	case tar.TypeSymlink:
+		if err := destination.Symlink(ctx, header.Linkname, target); err != nil {
+			return err
+		}
+		return restoreLocalArchiveMetadata(ctx, destination, target, header, preserveOwner)
+	default:
+		return fmt.Errorf("加密流归档不支持类型 %d", header.Typeflag)
+	}
+}
+
+func restoreLocalArchiveMetadata(ctx context.Context, destination endpoint.Endpoint, target string, header *tar.Header, preserveOwner bool) error {
+	if preserveOwner {
+		setter, ok := destination.(interface {
+			SetOwner(context.Context, string, uint32, uint32) error
+		})
+		if !ok {
+			return errors.New("目标端不支持保留所有权")
+		}
+		if err := setter.SetOwner(ctx, target, uint32(header.Uid), uint32(header.Gid)); err != nil {
+			return err
+		}
+	}
+	if header.Typeflag != tar.TypeSymlink {
+		if err := destination.Chmod(ctx, target, fs.FileMode(header.Mode).Perm()); err != nil {
+			return err
+		}
+		if err := destination.Chtimes(ctx, target, header.ModTime, header.ModTime); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (a *App) controllerTransferRoute(ctx context.Context, host config.Host, proxy *connector.SOCKS5, prefix []connector.Hop) (connector.Route, error) {

@@ -178,7 +178,11 @@ func (s *Session) ListenAt(action, job, path, token string, preserveOwner bool, 
 }
 
 func (s *Session) ListenPort(action, job, path, token string, preserveOwner bool, bind, port string) (Listener, error) {
-	values, err := s.Call(action, map[string]string{"job": job, "path": path, "preserve_owner": strconv.FormatBool(preserveOwner), "bind": bind, "port": port, "ack": "true"}, map[string]string{"token": token})
+	return s.ListenPortContext(context.Background(), action, job, path, token, preserveOwner, bind, port)
+}
+
+func (s *Session) ListenPortContext(ctx context.Context, action, job, path, token string, preserveOwner bool, bind, port string) (Listener, error) {
+	values, err := s.CallContext(ctx, action, map[string]string{"job": job, "path": path, "preserve_owner": strconv.FormatBool(preserveOwner), "bind": bind, "port": port, "ack": "true"}, map[string]string{"token": token})
 	if err != nil {
 		return Listener{}, err
 	}
@@ -212,17 +216,29 @@ func (s *Session) ConnectWithCarrier(carrier, action, path, address, token, pin 
 }
 
 func (s *Session) Wait(job string) error {
-	_, err := s.Call("wait", map[string]string{"job": job}, nil)
+	return s.WaitContext(context.Background(), job)
+}
+
+func (s *Session) WaitContext(ctx context.Context, job string) error {
+	_, err := s.CallContext(ctx, "wait", map[string]string{"job": job}, nil)
 	return err
 }
 
 func (s *Session) StopListener(job string) error {
-	_, err := s.Call("listener-stop", map[string]string{"job": job}, nil)
+	return s.StopListenerContext(context.Background(), job)
+}
+
+func (s *Session) StopListenerContext(ctx context.Context, job string) error {
+	_, err := s.CallContext(ctx, "listener-stop", map[string]string{"job": job}, nil)
 	return err
 }
 
 func (s *Session) DiscardPartial(path string) error {
-	_, err := s.Call("discard-partial", map[string]string{"path": path}, nil)
+	return s.DiscardPartialContext(context.Background(), path)
+}
+
+func (s *Session) DiscardPartialContext(ctx context.Context, path string) error {
+	_, err := s.CallContext(ctx, "discard-partial", map[string]string{"path": path}, nil)
 	return err
 }
 

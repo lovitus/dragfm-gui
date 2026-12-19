@@ -180,7 +180,15 @@ func TestQueuedSFTPTransferCancellationKeepsWorkspaceAndPending(t *testing.T) {
 				case "terminal:cwd":
 					prompts <- value.(terminalCWDModel)
 				case "challenge":
-					app.ResolveChallenge(value.(ChallengeModel).ID, false, "", false)
+					challenge := value.(ChallengeModel)
+					// The current local↔SSH plan includes an encrypted-stream
+					// candidate before the controller relay. Approve only its
+					// listener risk so the candidate can perform its normal
+					// destination-conflict check and fall through to the SFTP
+					// relay exercised by this cancellation fixture. All other
+					// risk classes remain declined.
+					accepted := challenge.Kind == "confirm" && strings.Contains(challenge.Title+"\n"+challenge.Message, "监听")
+					app.ResolveChallenge(challenge.ID, accepted, "", false)
 				}
 			}
 			app.mu.Unlock()

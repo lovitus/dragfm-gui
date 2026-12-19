@@ -93,6 +93,25 @@ func TestRoutedLocalOperationKeepsFallbackRemoteAndApprovedLocalView(t *testing.
 	}
 }
 
+func TestRoutedLocalOperationKeepsApprovedRemotePrivilegedView(t *testing.T) {
+	app := New(t.TempDir() + "/unused.vault")
+	defer app.Lock()
+
+	ordinary := &endpoint.Remote{}
+	privileged := &endpoint.Remote{}
+	operation := transfer.Operation{Source: privileged, Destination: endpoint.NewLocal(), SourcePath: "/protected/source", TargetPath: "/tmp/source"}
+	ctx, access := newTransferAccess(context.Background(), app, operation)
+	access.files[strategy.SourcePush] = privileged
+	access.approved[strategy.SourcePush] = true
+
+	got := fileOperationKeepingRemote(ctx, transfer.Operation{
+		Source: privileged, Destination: endpoint.NewLocal(), SourcePath: operation.SourcePath, TargetPath: operation.TargetPath,
+	}, ordinary)
+	if got.Source != privileged {
+		t.Fatalf("routed transfer replaced approved remote privileged view: got=%T want=%T", got.Source, privileged)
+	}
+}
+
 func TestLocalRouteTimeoutRemainsRetryableWhileTaskCancellationDoesNot(t *testing.T) {
 	routeFailure := retryableLocalRouteFailure(context.Background(), context.DeadlineExceeded)
 	if !transfer.Retryable(routeFailure) || errors.Is(routeFailure, context.DeadlineExceeded) {
@@ -117,8 +136,8 @@ func TestLocalRemotePlanPlacesPoolsBeforeControllerRelay(t *testing.T) {
 		SourcePath: "/source", TargetPath: "/target",
 	}
 	attempts, _ := app.transferAttemptsWithSudoProbe(operation, transfer.PreflightReport{}, func(string) error { return nil })
-	if len(attempts) != 5 {
-		t.Fatalf("local↔SSH plan length=%d want=5: %#v", len(attempts), attempts)
+	if len(attempts) != 6 {
+		t.Fatalf("local↔SSH plan length=%d want=6: %#v", len(attempts), attempts)
 	}
 	want := []struct {
 		tier   strategy.Tier
@@ -127,6 +146,7 @@ func TestLocalRemotePlanPlacesPoolsBeforeControllerRelay(t *testing.T) {
 	}{
 		{strategy.Direct, strategy.Rsync, false},
 		{strategy.Direct, strategy.SCP, false},
+		{strategy.Direct, strategy.EncryptedStream, false},
 		{strategy.SOCKSPool, "", true},
 		{strategy.JumpPool, "", true},
 		{strategy.ControllerRelay, strategy.MemoryStream, false},

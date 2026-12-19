@@ -138,6 +138,20 @@ func (r *Remote) Fork(ctx context.Context) (*Remote, error) {
 	return DialSSH(ctx, r.name, r.fingerprint, r.dialRoute)
 }
 
+// Route returns a defensive copy of the exact authenticated route used by this
+// endpoint. A transfer task may need to replace only the final-hop account
+// after it has selected a SOCKS or SSH relay. Reusing this route preserves the
+// selected prefix, proxy and pinned host keys instead of silently dialing the
+// ordinary browsing route again.
+func (r *Remote) Route() connector.Route {
+	result := r.dialRoute
+	result.Hops = append([]connector.Hop(nil), r.dialRoute.Hops...)
+	for index := range result.Hops {
+		result.Hops[index].Credentials.PrivateKeys = append([]connector.PrivateKey(nil), r.dialRoute.Hops[index].Credentials.PrivateKeys...)
+	}
+	return result
+}
+
 func (r *Remote) SFTPError() error       { return r.sftpError }
 func (r *Remote) SSHClient() *ssh.Client { return r.client }
 func (r *Remote) ConnectionHost() string { return r.connectionHost }

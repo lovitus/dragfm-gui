@@ -75,9 +75,17 @@ func fileOperationKeepingRemote(ctx context.Context, operation transfer.Operatio
 	if access == nil || remote == nil {
 		return operation
 	}
-	if source, ok := operation.Source.(*endpoint.Remote); ok && source == remote {
+	// A routed high-privilege file channel is already the task-approved view
+	// for that side. Keep it intact while the transport method is selected.
+	if (access.files[strategy.SourcePush] != nil && operation.Source == access.files[strategy.SourcePush]) ||
+		(access.files[strategy.TargetPull] != nil && operation.Destination == access.files[strategy.TargetPull]) {
+		operation.Baseline = access.baseline
+		operation.PreserveOwner = access.files[strategy.TargetPull] != nil
+		return operation
+	}
+	if source, ok := operation.Source.(*endpoint.Remote); ok && (source == remote || source.Name() == remote.Name()) {
 		operation.Destination = access.endpoint(strategy.TargetPull)
-	} else if destination, ok := operation.Destination.(*endpoint.Remote); ok && destination == remote {
+	} else if destination, ok := operation.Destination.(*endpoint.Remote); ok && (destination == remote || destination.Name() == remote.Name()) {
 		operation.Source = access.endpoint(strategy.SourcePush)
 	} else {
 		// The caller did not bind this operation to the routed connection. Keep
