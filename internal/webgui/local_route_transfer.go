@@ -30,6 +30,16 @@ type localRouteCandidate struct {
 	cached      bool
 }
 
+// A timeout during candidate discovery or a fresh SSH dial belongs to that
+// route, not to the user cancellation/deadline of the whole transfer. It must
+// allow the next proxy/relay (and finally controller relay) to run. This type
+// intentionally does not unwrap context.DeadlineExceeded: transfer.Retryable
+// treats an unwrapped context deadline as a terminal task cancellation.
+type localRouteFailure struct{ message string }
+
+func (e localRouteFailure) Error() string   { return e.message }
+func (e localRouteFailure) Retryable() bool { return true }
+
 func (a *App) appendLocalRouteAttempts(attempts *[]strategy.Attempt, operation transfer.Operation, sudoRisk bool) {
 	remote, direction, ok := localRemotePair(operation)
 	if !ok {
@@ -55,7 +65,7 @@ func (a *App) runLocalSOCKSPool(ctx context.Context, operation transfer.Operatio
 	if !ok {
 		return fmt.Errorf("端点主机配置不存在: %s", remote.Name())
 	}
-	base, err := a.routeForHostContext(ctx, host)
+	base, err := a.controllerBaseRoute(ctx, host)
 	if err != nil {
 		return err
 	}
@@ -76,7 +86,7 @@ func (a *App) runLocalSOCKSPool(ctx context.Context, operation transfer.Operatio
 		}
 		rtt, probeErr := probeControllerSOCKSMedian(ctx, parsed, address)
 		if probeErr != nil {
-			failures = append(failures, fmt.Errorf("%s 探测: %w", configured.Name, probeErr))
+			failures = append(failures, fmt.Errorf("%s 探测: %w", configured.Name, retryableLocalRouteFailure(ctx, probeErr)))
 			continue
 		}
 		candidates = append(candidates, localRouteCandidate{
@@ -90,11 +100,11 @@ func (a *App) runLocalSOCKSPool(ctx context.Context, operation transfer.Operatio
 		return errors.Join(failures...)
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].lastSuccess.IsZero() != candidates[j].lastSuccess.IsZero() {
-			return !candidates[i].lastSuccess.IsZero()
-		}
 		if candidates[i].rtt != candidates[j].rtt {
 			return candidates[i].rtt < candidates[j].rtt
+		}
+		if candidates[i].lastSuccess.IsZero() != candidates[j].lastSuccess.IsZero() {
+			return !candidates[i].lastSuccess.IsZero()
 		}
 		return candidates[i].lastSuccess.After(candidates[j].lastSuccess)
 	})
@@ -118,7 +128,7 @@ func (a *App) runLocalSOCKSPool(ctx context.Context, operation transfer.Operatio
 	return errors.Join(failures...)
 }
 
-func (a *App) runLocalJumpPool(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, direction strategy.Direction) (resultErr error) {
+func (a *App) runLocalJumpPool(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, direction strategy.Direction) error {
 	settings := a.settingsFor(ctx)
 	host, ok := settings.document.HostByName(remote.Name())
 	if !ok {
@@ -126,17 +136,67 @@ func (a *App) runLocalJumpPool(ctx context.Context, operation transfer.Operation
 	}
 	targetID := host.ID
 	cachedID := cachedRelay(settings.document, "local", remote.Name())
-	ids := make([]string, 0, len(settings.sessions))
-	if cachedID != "" {
-		ids = append(ids, cachedID)
+	dropCached := func() {
+		if cachedID == "" {
+			return
+		}
+		a.forgetRelayContext(ctx, "local", remote.Name())
+		cachedID = ""
 	}
+	if cachedID != "" {
+		cached := settings.document.HostByID(cachedID)
+		if cached == nil || cached.Disabled || cached.NoRelay {
+			dropCached()
+		}
+	}
+	var attemptFailures []error
+	tryCandidate := func(candidate localRouteCandidate, hostID string) (bool, error) {
+		for _, method := range []strategy.Method{strategy.Rsync, strategy.SCP, strategy.MemoryStream} {
+			attempt := strategy.Attempt{Tier: strategy.JumpPool, RouteName: candidate.name, Direction: direction, Method: method}
+			err := strategy.Observe(ctx, attempt, func(ctx context.Context) error {
+				return a.runLocalRoutedMethod(ctx, operation, remote, direction, candidate.proxy, candidate.prefix, method)
+			})
+			if err == nil {
+				a.rememberRelayContext(ctx, "local", remote.Name(), hostID)
+				return true, nil
+			}
+			if !transfer.Retryable(err) {
+				return false, err
+			}
+			attemptFailures = append(attemptFailures, fmt.Errorf("%s/%s: %w", candidate.name, method, err))
+		}
+		return false, nil
+	}
+	// A previously successful relay is the least exposed and most reliable
+	// choice. Use it immediately. Only after it fails do we forget it and
+	// probe the remaining SSH sessions.
+	if cachedID != "" {
+		relay := settings.document.HostByID(cachedID)
+		if relay != nil && !relay.Disabled && !relay.NoRelay {
+			relayRoute, routeErr := a.routeForHostContext(ctx, *relay)
+			if routeErr == nil && len(relayRoute.Hops) > 0 {
+				candidate := localRouteCandidate{
+					name: relay.Name, prefix: relayRoute.Hops, proxy: relayRoute.SOCKS,
+					cached: true, lastSuccess: relayRouteLastSuccess(settings.document, cachedID),
+				}
+				if ok, err := tryCandidate(candidate, cachedID); ok || err != nil {
+					return err
+				}
+			}
+		}
+		dropCached()
+	}
+	ids := make([]string, 0, len(settings.sessions))
 	for id, eligible := range settings.sessions {
-		if !eligible || id == targetID || id == cachedID {
+		if !eligible || id == targetID {
 			continue
 		}
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
+		if len(attemptFailures) > 0 {
+			return errors.Join(attemptFailures...)
+		}
 		return errors.New("没有其他已成功登录的 SSH 跳板会话")
 	}
 	var candidates []localRouteCandidate
@@ -156,13 +216,7 @@ func (a *App) runLocalJumpPool(ctx context.Context, operation transfer.Operation
 		address := net.JoinHostPort(relayRoute.Hops[0].Host, fmt.Sprint(nonZeroPort(relayRoute.Hops[0].Port)))
 		rtt, probeErr := probeControllerRouteMedian(ctx, relayRoute.SOCKS, address)
 		if probeErr != nil {
-			// A cached route is still tried once through the real transfer path.
-			// The failed transfer will remove it and allow a later candidate.
-			if id == cachedID {
-				candidates = append(candidates, localRouteCandidate{name: relay.Name, prefix: relayRoute.Hops, proxy: relayRoute.SOCKS, cached: true, lastSuccess: relayRouteLastSuccess(settings.document, id)})
-				continue
-			}
-			failures = append(failures, fmt.Errorf("%s 探测: %w", relay.Name, probeErr))
+			failures = append(failures, fmt.Errorf("%s 探测: %w", relay.Name, retryableLocalRouteFailure(ctx, probeErr)))
 			continue
 		}
 		candidates = append(candidates, localRouteCandidate{name: relay.Name, prefix: relayRoute.Hops, proxy: relayRoute.SOCKS, rtt: rtt, cached: id == cachedID, lastSuccess: relayRouteLastSuccess(settings.document, id)})
@@ -177,24 +231,12 @@ func (a *App) runLocalJumpPool(ctx context.Context, operation transfer.Operation
 		return candidates[i].rtt < candidates[j].rtt
 	})
 	for _, candidate := range candidates {
-		for _, method := range []strategy.Method{strategy.Rsync, strategy.SCP, strategy.MemoryStream} {
-			attempt := strategy.Attempt{Tier: strategy.JumpPool, RouteName: candidate.name, Direction: direction, Method: method}
-			err := strategy.Observe(ctx, attempt, func(ctx context.Context) error {
-				return a.runLocalRoutedMethod(ctx, operation, remote, direction, candidate.proxy, candidate.prefix, method)
-			})
-			if err == nil {
-				a.rememberRelayContext(ctx, "local", remote.Name(), hostIDByName(settings.document, candidate.name))
-				return nil
-			}
-			if !transfer.Retryable(err) {
-				return err
-			}
-			failures = append(failures, fmt.Errorf("%s/%s: %w", candidate.name, method, err))
-		}
-		if candidate.cached {
-			a.forgetRelayContext(ctx, "local", remote.Name())
+		hostID := hostIDByName(settings.document, candidate.name)
+		if ok, err := tryCandidate(candidate, hostID); ok || err != nil {
+			return err
 		}
 	}
+	failures = append(failures, attemptFailures...)
 	if len(failures) == 0 {
 		return errors.New("没有可用的 SSH 跳板")
 	}
@@ -213,7 +255,7 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 	}
 	connected, err := endpoint.DialSSH(ctx, host.Name, host.HostFingerprint, route)
 	if err != nil {
-		return err
+		return retryableLocalRouteFailure(ctx, err)
 	}
 	defer connected.Close()
 	routed := operation
@@ -237,7 +279,7 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 }
 
 func (a *App) controllerTransferRoute(ctx context.Context, host config.Host, proxy *connector.SOCKS5, prefix []connector.Hop) (connector.Route, error) {
-	base, err := a.routeForHostContext(ctx, host)
+	base, err := a.controllerBaseRoute(ctx, host)
 	if err != nil {
 		return connector.Route{}, err
 	}
@@ -253,6 +295,14 @@ func (a *App) controllerTransferRoute(ctx context.Context, host config.Host, pro
 		base.SOCKS = proxy
 	}
 	return base, nil
+}
+
+// Pool candidates replace the target's ordinary browsing proxy. Resolve the
+// target hop credentials and host-key policy, but ignore a stale/disabled
+// DefaultSOCKSID so one pool candidate can recover another route.
+func (a *App) controllerBaseRoute(ctx context.Context, host config.Host) (connector.Route, error) {
+	host.DefaultSOCKSID = ""
+	return a.routeForHostContext(ctx, host)
 }
 
 func parseSOCKSConfig(value config.SOCKSProxy) (connector.SOCKS5, error) {
@@ -300,7 +350,7 @@ func nonZeroPort(port int) int {
 
 func probeControllerRoute(ctx context.Context, proxy *connector.SOCKS5, address string) (time.Duration, error) {
 	if proxy != nil {
-		return probeControllerSOCKS(ctx, *proxy, address)
+		return probeControllerSOCKSMedian(ctx, *proxy, address)
 	}
 	started := time.Now()
 	dialer := net.Dialer{Timeout: 6 * time.Second}
@@ -369,10 +419,20 @@ func probeControllerSOCKSMedian(ctx context.Context, proxy connector.SOCKS5, add
 		}
 	}
 	if len(samples) < 2 {
-		return 0, errors.Join(failures...)
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, localRouteFailure{message: errors.Join(failures...).Error()}
 	}
 	sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
 	return samples[len(samples)/2], nil
+}
+
+func retryableLocalRouteFailure(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return localRouteFailure{message: err.Error()}
 }
 
 type probeResult struct {

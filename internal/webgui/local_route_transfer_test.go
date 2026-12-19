@@ -2,10 +2,14 @@ package webgui
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/flyssh/flyssh/pkg/connector"
 	"github.com/lovitus/dragfm-gui/internal/config"
+	"github.com/lovitus/dragfm-gui/internal/endpoint"
+	"github.com/lovitus/dragfm-gui/internal/strategy"
+	"github.com/lovitus/dragfm-gui/internal/transfer"
 )
 
 func TestControllerTransferRoutePlacesRelayBeforeTargetAndReplacesTargetProxy(t *testing.T) {
@@ -46,7 +50,7 @@ func TestControllerTransferRouteClearsTargetProxyWhenUsingDirectRelay(t *testing
 			HopFingerprints: []string{"SHA256:target-pin"},
 			DefaultSOCKSID:  "target-proxy",
 		}},
-		SOCKS: []config.SOCKSProxy{{ID: "target-proxy", Name: "target-proxy", Spec: "user:pass@192.0.2.60:1080"}},
+		SOCKS: []config.SOCKSProxy{{ID: "target-proxy", Name: "target-proxy", Spec: "not-a-socks-route", Disabled: true}},
 	}
 	prefix := []connector.Hop{{Host: "198.51.100.10", Port: 41122, User: "relay"}}
 	route, err := app.controllerTransferRoute(context.Background(), app.document.Hosts[0], nil, prefix)
@@ -55,5 +59,82 @@ func TestControllerTransferRouteClearsTargetProxyWhenUsingDirectRelay(t *testing
 	}
 	if route.SOCKS != nil {
 		t.Fatalf("target SOCKS leaked into direct relay route: %#v", route.SOCKS)
+	}
+}
+
+func TestRoutedLocalOperationKeepsFallbackRemoteAndApprovedLocalView(t *testing.T) {
+	app := New(t.TempDir() + "/unused.vault")
+	defer app.Lock()
+
+	localSource, localTarget := endpoint.NewLocal(), endpoint.NewLocal()
+	approvedSource, approvedTarget := endpoint.NewLocal(), endpoint.NewLocal()
+	remote := &endpoint.Remote{}
+
+	push := transfer.Operation{Source: localSource, Destination: remote, SourcePath: "/source", TargetPath: "/target"}
+	pushCtx, pushAccess := newTransferAccess(context.Background(), app, push)
+	pushAccess.files[strategy.SourcePush] = approvedSource
+	gotPush := fileOperationKeepingRemote(pushCtx, transfer.Operation{
+		Source: localSource, Destination: remote,
+		SourcePath: push.SourcePath, TargetPath: push.TargetPath,
+	}, remote)
+	if gotPush.Source != approvedSource || gotPush.Destination != remote {
+		t.Fatalf("source-push route replaced the fallback remote or local approved view: source=%T destination=%T", gotPush.Source, gotPush.Destination)
+	}
+
+	pull := transfer.Operation{Source: remote, Destination: localTarget, SourcePath: "/source", TargetPath: "/target"}
+	pullCtx, pullAccess := newTransferAccess(context.Background(), app, pull)
+	pullAccess.files[strategy.TargetPull] = approvedTarget
+	gotPull := fileOperationKeepingRemote(pullCtx, transfer.Operation{
+		Source: remote, Destination: localTarget,
+		SourcePath: pull.SourcePath, TargetPath: pull.TargetPath,
+	}, remote)
+	if gotPull.Source != remote || gotPull.Destination != approvedTarget {
+		t.Fatalf("target-pull route replaced the fallback remote or local approved view: source=%T destination=%T", gotPull.Source, gotPull.Destination)
+	}
+}
+
+func TestLocalRouteTimeoutRemainsRetryableWhileTaskCancellationDoesNot(t *testing.T) {
+	routeFailure := retryableLocalRouteFailure(context.Background(), context.DeadlineExceeded)
+	if !transfer.Retryable(routeFailure) || errors.Is(routeFailure, context.DeadlineExceeded) {
+		t.Fatalf("candidate timeout became a terminal task deadline: %v", routeFailure)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cancelled := retryableLocalRouteFailure(ctx, context.DeadlineExceeded)
+	if transfer.Retryable(cancelled) || !errors.Is(cancelled, context.DeadlineExceeded) {
+		t.Fatalf("task cancellation was converted to a retryable route failure: %v", cancelled)
+	}
+}
+
+func TestLocalRemotePlanPlacesPoolsBeforeControllerRelay(t *testing.T) {
+	app := New(t.TempDir() + "/unused.vault")
+	defer app.Lock()
+	local := endpoint.NewLocal()
+	remote := &endpoint.Remote{}
+	operation := transfer.Operation{
+		Source: local, Destination: remote,
+		SourcePath: "/source", TargetPath: "/target",
+	}
+	attempts, _ := app.transferAttemptsWithSudoProbe(operation, transfer.PreflightReport{}, func(string) error { return nil })
+	if len(attempts) != 5 {
+		t.Fatalf("local↔SSH plan length=%d want=5: %#v", len(attempts), attempts)
+	}
+	want := []struct {
+		tier   strategy.Tier
+		method strategy.Method
+		group  bool
+	}{
+		{strategy.Direct, strategy.Rsync, false},
+		{strategy.Direct, strategy.SCP, false},
+		{strategy.SOCKSPool, "", true},
+		{strategy.JumpPool, "", true},
+		{strategy.ControllerRelay, strategy.MemoryStream, false},
+	}
+	for index, expected := range want {
+		got := attempts[index]
+		if got.Tier != expected.tier || got.Method != expected.method || got.Group != expected.group || got.Run == nil {
+			t.Fatalf("attempt[%d]=%#v want tier=%s method=%s group=%t", index, got, expected.tier, expected.method, expected.group)
+		}
 	}
 }

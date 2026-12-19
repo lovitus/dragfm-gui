@@ -1456,7 +1456,10 @@ func runRsync(ctx context.Context, remote *endpoint.Remote, operation transfer.O
 	}
 	owned, err := remote.Fork(ctx)
 	if err != nil {
-		return err
+		// The reconnect is a route-local failure. Keep the admitted source
+		// baseline and let the SOCKS/jump/controller fallback select another
+		// route while the task context is still live.
+		return retryableLocalRouteFailure(ctx, err)
 	}
 	defer owned.Close()
 	sourcePath := operation.SourcePath
@@ -1474,7 +1477,7 @@ func runRsync(ctx context.Context, remote *endpoint.Remote, operation transfer.O
 
 func finishAcceleratedMove(ctx context.Context, operation transfer.Operation, before transfer.Manifest, method string) error {
 	if access := accessFor(ctx); access != nil {
-		return access.finishTransfer(ctx, before, needsElevation(ctx, strategy.TargetPull, false))
+		return access.finishTransferOperation(ctx, operation, before, needsElevation(ctx, strategy.TargetPull, false))
 	}
 	if !operation.Move {
 		return nil
@@ -1538,7 +1541,7 @@ func localDestinationRequiresSudo(ctx context.Context, operation transfer.Operat
 }
 
 func localDestinationRequiresSudoWithProbe(ctx context.Context, operation transfer.Operation, probe func(string) error) (bool, string) {
-	if _, ok := operation.Destination.(*endpoint.Local); !ok {
+	if !isLocalEndpoint(operation.Destination) {
 		return false, ""
 	}
 	directory := operation.Destination.Dir(operation.TargetPath)
@@ -1567,17 +1570,26 @@ func probeDirectoryWritable(directory string) error {
 }
 
 func localRemotePair(operation transfer.Operation) (*endpoint.Remote, strategy.Direction, bool) {
-	if _, ok := operation.Source.(*endpoint.Local); ok {
+	if isLocalEndpoint(operation.Source) {
 		if remote, ok := operation.Destination.(*endpoint.Remote); ok {
 			return remote, strategy.SourcePush, true
 		}
 	}
 	if remote, ok := operation.Source.(*endpoint.Remote); ok {
-		if _, ok := operation.Destination.(*endpoint.Local); ok {
+		if isLocalEndpoint(operation.Destination) {
 			return remote, strategy.TargetPull, true
 		}
 	}
 	return nil, "", false
+}
+
+func isLocalEndpoint(value endpoint.Endpoint) bool {
+	switch value.(type) {
+	case *endpoint.Local, *endpoint.SudoLocal:
+		return true
+	default:
+		return false
+	}
 }
 
 func runFlySSHSCP(ctx context.Context, remote *endpoint.Remote, operation transfer.Operation) error {
@@ -1611,7 +1623,7 @@ func runFlySSHSCP(ctx context.Context, remote *endpoint.Remote, operation transf
 	spec := &flytransfer.Spec{Mode: flytransfer.ModeSCP, Direction: direction, Flags: flags, Sources: []string{operation.SourcePath}, Target: partial}
 	owned, err := remote.Fork(ctx)
 	if err != nil {
-		return err
+		return retryableLocalRouteFailure(ctx, err)
 	}
 	defer owned.Close()
 	code, err := flytransfer.RunContext(ctx, owned.SSHClient(), spec)

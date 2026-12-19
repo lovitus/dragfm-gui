@@ -65,6 +65,37 @@ func fileOperation(ctx context.Context, operation transfer.Operation) transfer.O
 	return operation
 }
 
+// fileOperationKeepingRemote applies the queue job's approved local file
+// view without replacing a task-local SSH connection opened through a
+// fallback SOCKS or relay route. fileOperation intentionally restores both
+// original endpoints for ordinary attempts; routed local↔SSH attempts must
+// keep the newly dialled remote on the side carrying the file data.
+func fileOperationKeepingRemote(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote) transfer.Operation {
+	access := accessFor(ctx)
+	if access == nil || remote == nil {
+		return operation
+	}
+	if source, ok := operation.Source.(*endpoint.Remote); ok && source == remote {
+		operation.Destination = access.endpoint(strategy.TargetPull)
+	} else if destination, ok := operation.Destination.(*endpoint.Remote); ok && destination == remote {
+		operation.Source = access.endpoint(strategy.SourcePush)
+	} else {
+		// The caller did not bind this operation to the routed connection. Keep
+		// the conservative ordinary behavior rather than mixing file views.
+		return fileOperation(ctx, operation)
+	}
+	operation.Baseline = access.baseline
+	operation.PreserveOwner = access.files[strategy.TargetPull] != nil
+	return operation
+}
+
+func transferAccessOperation(ctx context.Context, operation transfer.Operation) transfer.Operation {
+	if remote, _, ok := localRemotePair(operation); ok {
+		return fileOperationKeepingRemote(ctx, operation, remote)
+	}
+	return fileOperation(ctx, operation)
+}
+
 func sideRisk(side strategy.Direction) strategy.Risk {
 	if side == strategy.SourcePush {
 		return strategy.SourceSudoRisk
@@ -261,8 +292,13 @@ func (a *transferAccess) relay(ctx context.Context) error {
 }
 
 func (a *transferAccess) finishMove(ctx context.Context, before transfer.Manifest) error {
+	return a.finishMoveOperation(ctx, fileOperation(ctx, a.original), before)
+}
+
+func (a *transferAccess) finishMoveOperation(ctx context.Context, operation transfer.Operation, before transfer.Manifest) error {
 	for attempt := 0; attempt < 3; attempt++ {
-		err := transfer.FinishMove(ctx, fileOperation(ctx, a.original), before)
+		operation = transferAccessOperation(ctx, operation)
+		err := transfer.FinishMove(ctx, operation, before)
 		if err == nil {
 			return nil
 		}
@@ -285,17 +321,21 @@ func (a *transferAccess) finishMove(ctx context.Context, before transfer.Manifes
 }
 
 func (a *transferAccess) finishTransfer(ctx context.Context, before transfer.Manifest, elevatedTarget bool) error {
+	return a.finishTransferOperation(ctx, a.original, before, elevatedTarget)
+}
+
+func (a *transferAccess) finishTransferOperation(ctx context.Context, operation transfer.Operation, before transfer.Manifest, elevatedTarget bool) error {
 	if elevatedTarget && a.files[strategy.TargetPull] == nil {
 		if err := a.elevate(ctx, strategy.TargetPull); err != nil {
 			return transfer.PreserveSource(err)
 		}
 	}
-	op := fileOperation(ctx, a.original)
+	op := transferAccessOperation(ctx, operation)
 	if err := transfer.RestoreOwnership(ctx, op, before); err != nil {
 		return transfer.PreserveSource(fmt.Errorf("数据已复制，但目标所有权恢复失败，源文件已保留: %w", err))
 	}
 	if op.Move {
-		return a.finishMove(ctx, before)
+		return a.finishMoveOperation(ctx, op, before)
 	}
 	return nil
 }
