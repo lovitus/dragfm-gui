@@ -74,7 +74,7 @@ describe('configuration draft lifetime', () => {
     backend.getConfigTexts.mockResolvedValue({ markdown: source })
     render(<ConfigEditor onClose={() => {}} onSaved={() => {}} />)
     await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
-    const content = document.querySelector('.cm-content')!
+    const content = document.querySelector<HTMLElement>('.cm-content')!
     const values = body.split('\n').filter(Boolean)
     const checkMasked = () => {
       expect(content.textContent, marker).not.toContain('fixture-')
