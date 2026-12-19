@@ -302,6 +302,16 @@
       await click('隐藏密码');
       await wait('password re-masked', () => !document.querySelector('.cm-content').textContent.includes('fixture-secret'));
       assert(document.querySelectorAll('.cm-lineNumbers .cm-gutterElement').length > 2, 'physical line numbers missing');
+      const configDialog = document.querySelector('.modal');
+      await nativeClick(configDialog.querySelector('.modal-header button'));
+      await wait('dirty editor close guard', () => button('继续编辑', configDialog));
+      await click('重新载入已保存配置', configDialog);
+      await wait('single reload decision', () => button('保留草稿', configDialog));
+      assert(configDialog.querySelectorAll('.config-discard').length === 1 && !button('丢弃草稿并关闭', configDialog), 'stale close confirmation remained active');
+      await click('保留草稿', configDialog);
+      await click('取消', configDialog.querySelector('.modal-footer'));
+      await click('继续编辑', configDialog);
+      await wait('draft retained and refocused', () => !configDialog.querySelector('.config-discard') && configDialog.querySelector('.cm-content:focus')?.textContent.includes('Native SSH'));
       await click('验证并保存');
       await wait('configuration saved', () => !document.querySelector('.config-markdown-layout'));
       const config = await api.GetConfigTexts();

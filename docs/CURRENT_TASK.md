@@ -4,13 +4,27 @@
 
 维护入口：`cmd/dragfm-wails`。旧 `cmd/dragfm-gui` 是保留的 Fyne 原型，不应作为新版验收入口。
 
-## 当前游标：排队删除的目标复核与远端哈希取消
+## 当前游标：配置编辑器的草稿保护
+
+PR #4 的候选 `0b6f7ab17278cb9617aa8df0644664cace07b283` 已推送，旧版 macOS arm64 成品 `a4a82e3` 已在原生窗口复现右上角关闭、底部取消均直接丢失未保存文字。两次重新打开都确认草稿消失。隔离证据目录 `/Users/fanli/.codex/private/dragfm-issue3-ci-4242e15/0b6f7ab/.dragfm-native-draft-a4a82e3-dzg9G31w/`。本机误运行过一次前端测试，未将其作为交付证据。
+
+GitHub-hosted 运行 `50503726622` 测试收据与源码树相符。在 `a4a82e3` 编辑器上两个用例确因提前关闭失败，五个对照通过，`0b6f7ab` 前端 104 项通过。核验过的 Mac 成品 `dist/candidates/0b6f7ab/dragfm-gui-darwin-arm64` 的 SHA-256 为 `7df0274e7757b2e8a04223cb6e4b30fe9d1925c3cf6a51b88c64a807e2f72d0c`。隔离窗口的关闭、取消、保留草稿、明确丢弃、保存期间拒绝关闭和保存后重开都符合预期。另有两处可复现问题，连续请求关闭和重新载入会显示两条丢弃提示，切换密码可见性后无法撤销。原始证据仅在 `/Users/fanli/.codex/private/dragfm-issue3-ci-4242e15/0b6f7ab/.dragfm-native-draft-0b6f7ab-Gp41pD4e/`。
+
+`50503726622` 已完成，八个作业成功，解包收据中的五组原生验收全部通过，二进制与本机上述文件同字节。该运行未检查重叠提示和切换密码可见性后的撤销。
+
+当前批次修正重复和过期的确认、编辑器选区和撤销记录丢失，以及旧编辑器保存结果影响新窗口。保留草稿会聚焦原文，无须重新点编辑区。下一步在 PR #4 核验四个指定旧行为失败和七个正常对照、系统鼠标操作、保存重开与成品字节，再用隔离窗口重复复现步骤。PR 保持草稿，不合并、不发布、不扩展架构。
+
+## 历史游标：排队删除的目标复核与远端哈希取消
 
 当前可复现的旧成品为 `6f801b0`。本机隔离窗口中，先运行控制机命令，再通过文件行、d 和确认按钮将删除放入 Pending。前一任务移走原文件并把等长样本改成同名后，两项任务都显示成功，替代样本被误删。只涉及测试文件。原始证据保留在本批私有目录 `/Users/fanli/.codex/private/dragfm-issue3-ci-4242e15/6f801b0/.dragfm-native-delete-xGs7UqUb/`。
 
 本批在允许点击删除前绑定文件标识与元数据，在单任务队列实际执行前复核。未知身份和不同类型均停止，远端核对、删除和哈希使用任务专用连接。覆盖确认框等待、相同大小和修改时间的替换、重建目录、目录换链接、原地修改及正常删除对照。只复核顶层项，未提供原子条件删除和整树冻结。
 
-下一步在 PR #4 的 GitHub-hosted 运行核对旧行为失败与正常对照、新版全量回归，再收取同一提交的 Mac arm64 解包成品，在全新隔离目录重复上述操作。验收前不合并、不发布，不扩展架构。
+候选 `a4a82e389a80f460974df72107291e98e5b6c042` 推送到 PR #4，GitHub-hosted 运行 `50499900233`。测试作业、三组 SSH、源码、Mac 原生和打包成功。已核对测试收据、源码树和日志摘要。上一版队列逻辑的五项误删和一项哈希取消断连命中预期失败，三个正常删除对照通过。本版上述用例在 Go 单元和竞态两组全部通过，前端 102 项通过。
+
+已下载核验 `dist/candidates/a4a82e3/dragfm-gui-darwin-arm64`，SHA-256 为 `daff1704504c49563d470d56fce1056f4801d6f6e63401dbc77234cd023d396a`，ad-hoc 签名，无公证。本机隔离验收使用新目录 `/Users/fanli/.codex/private/dragfm-issue3-ci-4242e15/a4a82e3/.dragfm-native-delete-7RExiwvx/`。点击文件、按 d、确认、观察 Pending 和 History。重命名成功，排队删除失败，界面提示未删除并要求重新确认。两份合成样本逐字节比对成功。另通过 RPC 确认过期元数据被拒绝、刷新后可重新预检。使用真实窗口内的渲染器事件，不代替 hosted 系统键鼠输入。
+
+该运行八个作业全部成功，最终解包收据的五组检查为 26/8/7/4/4，候选提交、源码树与成品的 SHA-256 已核对一致。PR #4 和 Issue #3 已同步。
 
 ## 历史游标：文件栏交互和 macOS arm64 候选
 
@@ -48,7 +62,7 @@ Issue #3 A–P 仍不能全部勾选。当前 hosted 技术验收已通过，但
 
 候选已形成并推送为 `e02da70ab49c6387df2eb4bb055531ec2634fd20`，远端分支已核对为同一 SHA。按全局规则使用 `/Users/fanli/.codex/tools/github-run-status.sh` 以该 SHA 查找并等待 workflow，多次尝试并切换脚本允许的 workflow 选择参数后，都卡在脚本内部的 `gh run list`，没有返回 run ID、终态或失败日志。`gh auth status` 和一次性 API 额度检查正常，因此当前只记录为 GitHub CLI run 查找阻塞，不判产品或 CI 失败，也不改用禁止的等价状态查询。下一步是网络/CLI 恢复后继续同一 SHA 的状态脚本，不重推、不重触发、不覆盖旧证据。
 
-## 当前游标：SSH 登录账号使用 fish 时启动正确的交互 Shell
+## 历史游标：SSH 登录账号使用 fish 时启动正确的交互 Shell
 
 修订候选 `e654cd2d794f6cb2d3ee1e63dfb995ceb7c3fe38`，tree `e83cc5114211fa144282f91f61f521fa2507246d`，已用精确 lease 更新 PR #4，基线之后一个完整提交。运行 `50470077333` 的测试、三组 SSH、Mac 原生和 Mac 打包工件均已产生。指定状态脚本在 Mac 作业完成前两次超时，之后以一次工件清单核对取得终态产物，未把 timeout 当作失败。
 
@@ -562,7 +576,7 @@ PR #4标题/正文及Issue #3既有评论7403287917已同步本轮CI闭合、候
 - 新 webgui/workspace_recovery.go 接在真实 ensureEndpoint 浏览连接发布后，仅选择当前 host ID 的过期记录加入现有队列，不在显式连接测试或单次 List 上偷偷清理。按当前 vault generation/host 去重活动清理，队列有取消/运行输出/脱敏历史；队列满/锁定等入队失败通过 DirectoryListing.Warning 展示，浏览仍可用。清理 Fork 实际已认证路由，核对原 SSH 身份及 machine-id；逐项限时，目录/父目录/标记变化不删除。root 记录独立询问列出的精确路径，获准后用 SystemFiles 受控执行器；跳过保留，取消中止，不自动 sudo。清理期间配置变化停止，旧任务只登记原身份且不覆盖新路由/密码，换 vault generation 不准回写。没有恢复旧 Pending，也不扫描其他主机。
 - 新 hosted E2E 准备未运行：TestHostedReconnectRecoversOnlyJournaledWorkspaces 使用真实 /var/tmp 子目录、OpenSSH、内核元数据、sudo、vault 重开和公开 ChangeEndpoint→任务→History。普通、写前意图、批准 root 应回收；跳过 root、不同指纹、替换标记及真实更换父目录应保留，且旁边用户文件不变、浏览继续可用、再次解锁没有旧 Pending。新字段经 JSON 注入/读取，因此旧版能编译但不会产生恢复任务；不能以缺 WorkspaceRecord API 为旧红。所有用例尚未跑；写前日志真实崩溃时序、活跃遗留从 GUI 重连再重试、保存失败/锁定并发尚缺 E2E 证据。仅 gofmt / diff --check，无构建或发布。
 
-## 唯一下一步
+## 历史游标：早期验收与当时的下一步
 
 上一轮仅确认长期授权，为 no progress；本轮重新核对工作树和已终态证据，完成 SSH 工件核验并推进原生输入诊断，为 progress。c695d21 两个 run 已终态，无旧等待脚本，不重启或重复查询。
 

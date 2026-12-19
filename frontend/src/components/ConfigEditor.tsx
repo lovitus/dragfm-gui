@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Compartment, EditorState } from '@codemirror/state'
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType, drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
@@ -110,10 +110,16 @@ const secretMaskPlugin = ViewPlugin.fromClass(class {
   update(update: ViewUpdate) { if (update.docChanged) this.decorations = secretMasks(update.view) }
 }, { decorations: (plugin) => plugin.decorations })
 
-function CodeEditor({ value, onChange, revealSecrets, readOnly }: { value: string; onChange: (value: string) => void; revealSecrets: boolean; readOnly: boolean }) {
+function CodeEditor({ editor, value, onChange, revealSecrets, readOnly }: {
+  editor: RefObject<EditorView | null>
+  value: string
+  onChange: (value: string) => void
+  revealSecrets: boolean
+  readOnly: boolean
+}) {
   const host = useRef<HTMLDivElement>(null)
-  const editor = useRef<EditorView | null>(null)
   const editing = useRef(new Compartment())
+  const masking = useRef(new Compartment())
   const change = useRef(onChange)
   change.current = onChange
   useEffect(() => {
@@ -126,7 +132,7 @@ function CodeEditor({ value, onChange, revealSecrets, readOnly }: { value: strin
           lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(), dropCursor(), rectangularSelection(), highlightActiveLine(),
           keymap.of([...defaultKeymap, ...historyKeymap]),
           editing.current.of(EditorState.readOnly.of(readOnly)),
-          ...(revealSecrets ? [] : [secretMaskPlugin]),
+          masking.current.of(revealSecrets ? [] : secretMaskPlugin),
           EditorView.updateListener.of((update) => { if (update.docChanged) change.current(update.state.doc.toString()) }),
           EditorView.theme({
             '&': { height: '100%', fontSize: '12px', backgroundColor: 'var(--editor-bg)', color: 'var(--text)' },
@@ -142,13 +148,18 @@ function CodeEditor({ value, onChange, revealSecrets, readOnly }: { value: strin
       }),
     })
     editor.current = view
-    // A cleanup transaction would invoke onChange('') and erase the parent
-    // draft when toggling password visibility. Destroy without editing it.
     return () => { editor.current = null; view.destroy() }
     // Initial value is loaded once; subsequent edits belong to CodeMirror.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
-  useEffect(() => { editor.current?.dispatch({ effects: editing.current.reconfigure(EditorState.readOnly.of(readOnly)) }) }, [readOnly])
+  // Change only the decorations. Recreating the editor would lose both
+  // the user's selection and the undo stack for the current draft.
+  useLayoutEffect(() => {
+    editor.current?.dispatch({ effects: masking.current.reconfigure(revealSecrets ? [] : secretMaskPlugin) })
+  }, [revealSecrets])
+  useLayoutEffect(() => {
+    editor.current?.dispatch({ effects: editing.current.reconfigure(EditorState.readOnly.of(readOnly)) })
+  }, [readOnly])
   return <div className="code-editor" ref={host} />
 }
 
@@ -158,11 +169,11 @@ export default function ConfigEditor({ onClose, onSaved }: { onClose: () => void
   const [editorRevision, setEditorRevision] = useState(0)
   const [tab, setTab] = useState<'markdown' | 'connections'>('markdown')
   const [openedConnections, setOpenedConnections] = useState(false)
-  const [discard, setDiscard] = useState(false)
-  const [closeConfirm, setCloseConfirm] = useState(false)
+  const [discard, setDiscard] = useState<'reload' | 'close' | null>(null)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [revealSecrets, setRevealSecrets] = useState(false)
+  const editor = useRef<EditorView | null>(null)
   const draft = useRef<ConfigTexts | null>(null)
   const saved = useRef('')
   const edits = useRef(0)
@@ -174,27 +185,38 @@ export default function ConfigEditor({ onClose, onSaved }: { onClose: () => void
       return
     }
     const request = ++loadID.current, before = edits.current
-    const next = await api.getConfigTexts()
+    let next: ConfigTexts
+    try { next = await api.getConfigTexts() }
+    catch (reason) {
+      if (alive.current && request === loadID.current) setError(String(reason))
+      return
+    }
     if (!alive.current || request !== loadID.current) return
     if (before !== edits.current) {
       setError('载入期间有新的文本修改，已保留草稿。需要丢弃时请再次确认重新载入。')
       return
     }
     draft.current = next; saved.current = next.markdown
-    setTexts(next); setSavedText(next.markdown); setEditorRevision((value) => value + 1); setDiscard(false); setError('')
+    setTexts(next); setSavedText(next.markdown); setEditorRevision((value) => value + 1); setDiscard(null); setError('')
   }
   useEffect(() => {
     alive.current = true
-    void reload().catch((reason) => { if (alive.current) setError(String(reason)) })
+    void reload()
     return () => { alive.current = false; loadID.current++ }
   }, [])
   const dirty = texts !== null && texts.markdown !== savedText
   const save = async () => {
-    if (!texts) return
-    setSaving(true); setError('')
-    try { onSaved(await (texts.revision ? api.saveConfigTexts(texts.markdown, texts.revision) : api.saveConfigTexts(texts.markdown))) }
-    catch (reason) { setError(String(reason)) }
-    finally { setSaving(false) }
+    if (!texts || saving) return
+    ++loadID.current
+    setSaving(true); setDiscard(null); setError('')
+    try {
+      const next = await (texts.revision ? api.saveConfigTexts(texts.markdown, texts.revision) : api.saveConfigTexts(texts.markdown))
+      if (alive.current) onSaved(next)
+    } catch (reason) {
+      if (alive.current) setError(String(reason))
+    } finally {
+      if (alive.current) setSaving(false)
+    }
   }
   const requestClose = () => {
     if (saving) {
@@ -202,28 +224,47 @@ export default function ConfigEditor({ onClose, onSaved }: { onClose: () => void
       return
     }
     if (dirty) {
-      setCloseConfirm(true)
+      setDiscard('close')
       return
     }
     onClose()
   }
-  const discardAndClose = () => {
-    if (saving) return
-    setCloseConfirm(false)
-    onClose()
+  const confirmDiscard = () => {
+    if (!discard || saving) return
+    setDiscard(null)
+    if (discard === 'close') onClose()
+    else void reload(true)
+  }
+  const keepEditing = () => {
+    const view = editor.current
+    setDiscard(null)
+    setTab('markdown')
+    // The confirmation may be on the connections tab. Focus only once the
+    // original text pane is visible and never steal focus after a reload.
+    requestAnimationFrame(() => {
+      if (view && editor.current === view && !view.dom.closest('[hidden]')) view.focus()
+    })
   }
   return (
     <Modal title="Markdown 配置" onClose={requestClose} width={1180}>
-      <nav className="config-tabs" aria-label="配置页面"><button type="button" aria-pressed={tab === 'markdown'} onClick={() => setTab('markdown')}>文本配置{dirty ? ' · 未保存' : ''}</button><button type="button" aria-pressed={tab === 'connections'} onClick={() => { setOpenedConnections(true); setTab('connections') }}>连接、池与缓存</button><button type="button" disabled={saving} onClick={() => { if (dirty) setDiscard(true); else void reload().catch((reason) => setError(String(reason))) }}>重新载入已保存配置</button></nav>
-      {discard && <div className="config-discard" role="alert">重新载入会丢弃当前未保存的文本修改。<button type="button" onClick={() => void reload(true).catch((reason) => setError(String(reason)))}>丢弃草稿并载入</button><button type="button" onClick={() => setDiscard(false)}>保留草稿</button></div>}
-      {closeConfirm && <div className="config-discard" role="alert">当前有未保存的文本修改。关闭会丢弃这份草稿。<button type="button" onClick={() => setCloseConfirm(false)}>继续编辑</button><button type="button" onClick={discardAndClose}>丢弃草稿并关闭</button></div>}
+      <nav className="config-tabs" aria-label="配置页面">
+        <button type="button" aria-pressed={tab === 'markdown'} onClick={() => setTab('markdown')}>文本配置{dirty ? ' · 未保存' : ''}</button>
+        <button type="button" aria-pressed={tab === 'connections'} onClick={() => { setOpenedConnections(true); setTab('connections') }}>连接、池与缓存</button>
+        <button type="button" disabled={saving} onClick={() => dirty ? setDiscard('reload') : void reload()}>重新载入已保存配置</button>
+      </nav>
+      {discard && <div className="config-discard" role="alert">
+        <span>{discard === 'close' ? '关闭会丢弃当前未保存的文本修改。' : '重新载入会丢弃当前未保存的文本修改。'}</span>
+        <button type="button" className="secondary-button" onClick={keepEditing}>{discard === 'close' ? '继续编辑' : '保留草稿'}</button>
+        <button type="button" className="danger-button" onClick={confirmDiscard}>{discard === 'close' ? '丢弃草稿并关闭' : '丢弃草稿并载入'}</button>
+      </div>}
       <div className="config-tab-content" hidden={tab !== 'markdown'}>
       <div className="config-security-bar"><span>私钥正文保持可见；SSH、SOCKS、sudo、root 和私钥口令默认遮罩。</span><button type="button" className="secondary-button" onClick={() => setRevealSecrets((shown) => !shown)}>{revealSecrets ? '隐藏密码' : '显示密码'}</button></div>
       <div className="config-markdown-layout">
         <div className="config-content">
           {!texts && !error && <div className="empty-state">正在解密配置…</div>}
-          {texts && <CodeEditor key={`${editorRevision}:${revealSecrets ? 'revealed' : 'masked'}`} value={texts.markdown} revealSecrets={revealSecrets} readOnly={saving} onChange={(markdown) => {
+          {texts && <CodeEditor key={editorRevision} editor={editor} value={texts.markdown} revealSecrets={revealSecrets} readOnly={saving} onChange={(markdown) => {
             edits.current++
+            setDiscard(null)
             if (draft.current) draft.current = { ...draft.current, markdown }
             setTexts(draft.current)
           }} />}

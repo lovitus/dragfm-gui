@@ -93,39 +93,12 @@ jobs:
       - name: Verify SSH PTY startup with a fish login account against the old behavior
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
         run: python3 build/ci/connection-consistency-contrast.py --case fish-pty
-      - name: Reproduce queued file replacement and SFTP hash cancellation on the previous worker
+      - name: Reproduce editor state loss and conflicting confirmations on the previous candidate
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
         shell: bash
         run: |
           set -euo pipefail
-          previous=6f801b0163aec2507929b9a508cde1f372abb47e
-          if [[ "$(git rev-parse "$CANDIDATE_SHA^")" != "$previous" ]]; then exit 0; fi
-          fixture="$RUNNER_TEMP/queued-files-baseline"
-          mkdir -p "$fixture"
-          git archive HEAD | tar -x -C "$fixture"
-          # Keep the preview and tests identical. Adapt the old RPC arity only.
-          git show "$previous:internal/webgui/files.go" |
-            sed '/^func (a \*App) QueueDelete(/s/expectedConnection uint64)/expectedConnection uint64, _ string)/' > "$fixture/internal/webgui/files.go"
-          python3 - "$fixture" <<'PY'
-          import json, runpy, sys
-          from pathlib import Path
-          check = runpy.run_path("build/ci/connection-consistency-contrast.py")["go_red"]
-          root = Path(sys.argv[1])
-          delete = "TestQueuedDeleteBindsConfirmedEntry"
-          cancel = "TestQueuedHashCancellationPreservesBrowsing"
-          failures = {delete + "/" + case: "REPLACEMENT_DELETED"
-                      for case in ("dialog", "pending", "directory", "link-swap", "modified")}
-          failures[cancel] = "HASH_CANCEL_CLOSED_BROWSER"
-          controls = [delete + "/" + case for case in ("unchanged", "unchanged-dir", "unlink")]
-          result = check(root, root / "baseline.jsonl", "./internal/webgui", [delete, cancel], failures, controls)
-          print(json.dumps(result))
-          PY
-      - name: Reproduce configuration draft loss on the previous candidate
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
-        shell: bash
-        run: |
-          set -euo pipefail
-          previous=a4a82e389a80f460974df72107291e98e5b6c042
+          previous=0b6f7ab17278cb9617aa8df0644664cace07b283
           if [[ "$(git rev-parse "$CANDIDATE_SHA^")" != "$previous" ]]; then exit 0; fi
           fixture="$RUNNER_TEMP/config-draft-baseline"
           mkdir -p "$fixture"
@@ -138,12 +111,14 @@ jobs:
           test "$code" = 1
           jq -e '
             [.testResults[].assertionResults[]] as $cases |
-            [$cases[] | select(.status == "failed") | .title] as $failed |
+            [$cases[] | select(.status == "failed") | .failureMessages | join(" ")] as $failed |
             (.numRuntimeErrorTestSuites // 0) == 0 and (.unhandledErrors // [] | length) == 0 and
-            ($failed | length) == 2 and
-            ([$failed[] | select(contains("does not close or lose an edited Markdown draft"))] | length) == 1 and
-            ([$failed[] | select(contains("keeps the editor open while configuration saving is in flight"))] | length) == 1 and
-            ([$cases[] | select(.status == "passed")] | length) == 5
+            ($failed | length) == 4 and
+            ([$failed[] | select(contains("DRAFT_COLLIDING_CONFIRMATIONS"))] | length) == 1 and
+            ([$failed[] | select(contains("DRAFT_STALE_DISCARD"))] | length) == 1 and
+            ([$failed[] | select(contains("DRAFT_SELECTION_AND_UNDO"))] | length) == 1 and
+            ([$failed[] | select(contains("DRAFT_STALE_SAVE"))] | length) == 1 and
+            ([$cases[] | select(.status == "passed")] | length) == 7
           ' "$report"
       - name: Test frontend
         shell: bash

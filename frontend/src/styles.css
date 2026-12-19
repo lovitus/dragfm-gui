@@ -238,6 +238,8 @@ button:disabled { opacity: .48; }
 .config-tabs button[aria-pressed="true"] { color: var(--accent); background: var(--surface-soft); }
 .config-tabs button:last-child { margin-left: auto; }
 .config-discard { flex: none; padding: 10px 14px; color: var(--danger); background: var(--surface-soft); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.config-discard > span { margin-right: auto; }
+.config-discard .secondary-button { color: var(--text); }
 .connections-panel { min-height: 0; flex: 1; overflow: auto; padding: 14px; font-size: 12px; }
 .connections-panel h3 { margin: 20px 0 8px; font-size: 13px; }
 .connections-toolbar, .connection-actions, .socks-test-target { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }

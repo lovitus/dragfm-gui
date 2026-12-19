@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EditorView } from '@codemirror/view'
+import { undo } from '@codemirror/commands'
 import type { JobUpdate } from '../types'
 
 const backend = vi.hoisted(() => ({
@@ -124,6 +125,73 @@ describe('configuration draft lifetime', () => {
 
     await act(async () => { finish({}); await Promise.resolve() })
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('only confirms the most recent discard action', async () => {
+    const onClose = vi.fn()
+    render(<ConfigEditor onClose={onClose} onSaved={() => {}} />)
+    await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
+    const editor = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+    act(() => editor.dispatch({ changes: { from: 0, insert: 'draft' } }))
+    const close = screen.getByRole('button', { name: '关闭' })
+    const reload = screen.getByRole('button', { name: '重新载入已保存配置' })
+    fireEvent.click(close)
+    expect(screen.getByText('丢弃草稿并关闭')).toBeVisible()
+    fireEvent.click(reload)
+    expect(screen.getAllByRole('alert'), 'DRAFT_COLLIDING_CONFIRMATIONS').toHaveLength(1)
+    expect(screen.getByText('丢弃草稿并载入')).toBeVisible()
+    fireEvent.click(close)
+    expect(screen.getByRole('alert')).toHaveTextContent('丢弃草稿并关闭')
+    fireEvent.click(screen.getByText('继续编辑'))
+    expect(editor.state.doc.toString()).toBe('draft' + markdown)
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('withdraws a discard prompt when the draft changes again', async () => {
+    render(<ConfigEditor onClose={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
+    const editor = EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+    act(() => editor.dispatch({ changes: { from: 0, insert: 'a' } }))
+    fireEvent.click(screen.getByText('取消'))
+    expect(screen.getByText('丢弃草稿并关闭')).toBeVisible()
+    act(() => editor.dispatch({ changes: { from: 1, insert: 'b' } }))
+    expect(screen.queryByRole('alert'), 'DRAFT_STALE_DISCARD').toBeNull()
+    expect(editor.state.doc.toString()).toBe('ab' + markdown)
+  })
+
+  it('keeps selection and undo history across password visibility changes', async () => {
+    render(<ConfigEditor onClose={() => {}} onSaved={() => {}} />)
+    await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
+    const current = () => EditorView.findFromDOM(document.querySelector('.cm-editor') as HTMLElement)!
+    const start = markdown.indexOf('test')
+    act(() => current().dispatch({ changes: { from: start, to: start + 4, insert: 'renamed' }, selection: { anchor: start, head: start + 7 } }))
+    fireEvent.click(screen.getByText('显示密码'))
+    fireEvent.click(screen.getByText('隐藏密码'))
+    const editor = current()
+    expect(editor.contentDOM.textContent).not.toContain('secret')
+    const { from, to } = editor.state.selection.main
+    const selected = editor.state.sliceDoc(from, to)
+    let undone = false
+    act(() => { undone = undo(editor) })
+    expect({ selected, undone }, 'DRAFT_SELECTION_AND_UNDO').toEqual({ selected: 'renamed', undone: true })
+    expect(editor.state.doc.toString()).toBe(markdown)
+    expect(editor.contentDOM.textContent).not.toContain('secret')
+    expect(screen.getByText('文本配置')).toBeVisible()
+  })
+
+  it('ignores a late save from an editor replaced during a lock', async () => {
+    let finish!: (value: object) => void
+    backend.saveConfigTexts.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const saved = vi.fn()
+    const first = render(<ConfigEditor onClose={() => {}} onSaved={saved} />)
+    await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
+    fireEvent.click(screen.getByText('验证并保存'))
+    expect(screen.getByText('验证中…')).toBeDisabled()
+    first.unmount()
+    render(<ConfigEditor onClose={() => {}} onSaved={saved} />)
+    await waitFor(() => expect(document.querySelector('.cm-content')).not.toBeNull())
+    await act(async () => { finish({}); await Promise.resolve() })
+    expect(saved, 'DRAFT_STALE_SAVE').not.toHaveBeenCalled()
   })
 
   it('keeps the selected test successful when its older running snapshot arrives later', async () => {
