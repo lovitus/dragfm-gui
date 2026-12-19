@@ -127,7 +127,7 @@ select { appearance: none; padding-right: 23px; background-image: linear-gradien
 .terminal-host .xterm { height: 100%; }
 .terminal-host .xterm-viewport { scrollbar-color: #3c4654 transparent; scrollbar-width: thin; }
 
-.task-pane { width: 100%; max-width: 100%; min-width: 0; min-height: 0; overflow: hidden; display: grid; grid-template-rows: 38px 132px minmax(110px, .8fr) minmax(180px, 1fr) 76px; background: var(--surface); }
+.task-pane { width: 100%; max-width: 100%; min-width: 0; min-height: 0; overflow: hidden auto; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 38px 132px minmax(76px, .8fr) minmax(180px, 1fr) 76px; background: var(--surface); }
 .task-pane > * { min-width: 0; max-width: 100%; }
 .task-header { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-bottom: 1px solid var(--border); font-size: 11.5px; }
 .task-header > div { display: flex; align-items: center; gap: 7px; font-weight: 600; }

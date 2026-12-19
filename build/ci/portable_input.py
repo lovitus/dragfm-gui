@@ -1,31 +1,50 @@
 """Real desktop input adapter for the disposable cross-platform smoke fixture.
 
-The renderer supplies absolute screen coordinates derived from the Wails window
-position.  This module posts input through the host operating system using
-PyAutoGUI.  It deliberately has no DOM fallback because a synthetic DOM event
-cannot prove that the native WebView received a real user gesture.
+The macOS path reuses the full native suite's process-owned window mapping,
+focus checks and Quartz drag events. Other platforms retain their existing
+PyAutoGUI adapter. There is no synthetic DOM input fallback.
 """
 
 from __future__ import annotations
 
 import math
 import os
+import sys
+from pathlib import Path
 from typing import Any
 
 
 class PortableInput:
-    def __init__(self) -> None:
+    def __init__(self, evidence: Path) -> None:
         if os.environ.get("GITHUB_ACTIONS") != "true":
             raise RuntimeError("cross-platform OS input is restricted to GitHub-hosted runners")
-        import pyautogui
+        self.native = None
+        if sys.platform == "darwin":
+            from native_input import NativeInput
 
-        self.ui = pyautogui
+            self.native = NativeInput(evidence)
+            self.ui = self.native.ui
+            self.counts = self.native.counts
+        else:
+            import pyautogui
+
+            self.ui = pyautogui
+            self.counts: dict[str, int] = {}
         self.ui.PAUSE = 0.08
         self.ui.FAILSAFE = True
         self.down = False
-        self.counts: dict[str, int] = {}
         size = self.ui.size()
         self.screen_size = {"width": int(size.width), "height": int(size.height)}
+
+    def prepare_display(self) -> None:
+        if self.native is not None:
+            self.native.prepare_display()
+            bounds = self.native.quartz.CGDisplayBounds(self.native.quartz.CGMainDisplayID())
+            self.screen_size = {"width": int(bounds.size.width), "height": int(bounds.size.height)}
+
+    def restore_display(self) -> None:
+        if self.native is not None:
+            self.native.restore_display()
 
     def _point(self, request: dict[str, Any]) -> tuple[int, int]:
         x, y = request.get("screenX"), request.get("screenY")
@@ -38,7 +57,13 @@ class PortableInput:
             raise ValueError(f"native input coordinate is outside the screen: {x},{y} on {size.width}x{size.height}")
         return round(x), round(y)
 
-    def perform(self, request: dict[str, Any]) -> None:
+    def perform(self, process: Any, request: dict[str, Any]) -> None:
+        if self.native is not None:
+            # The existing adapter validates this exact Popen target and maps
+            # viewport points through its actual native window, not WebKit's
+            # unsupported outerWidth/outerHeight properties.
+            self.native.perform(process, request)
+            return
         action = request.get("action")
         point = self._point(request) if action not in {"keys", "text"} else None
         if action == "click":
@@ -55,9 +80,9 @@ class PortableInput:
             self.ui.moveTo(*point, duration=0.12)
             self.ui.mouseDown(button="left")
             self.down = True
-        elif action == "move":
+        elif action == "drag":
             if not self.down:
-                raise ValueError("move requires a held left button")
+                raise ValueError("drag requires a held left button")
             self.ui.moveTo(*point, duration=0.45)
         elif action == "up":
             if not self.down:
@@ -87,6 +112,9 @@ class PortableInput:
         self.counts[action] = self.counts.get(action, 0) + 1
 
     def close(self) -> None:
+        if self.native is not None:
+            self.native.close()
+            return
         if not self.down:
             return
         self.ui.mouseUp(button="left")

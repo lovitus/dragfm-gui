@@ -23,19 +23,25 @@
   };
   let nativeInputID = 0;
   const nativeInput = async (action, point, extra = {}) => {
-    const position = await window.runtime.WindowGetPosition();
     const request = {
       id: `portable-${++nativeInputID}`,
       action,
-      screenX: position.x + Math.round((window.outerWidth - window.innerWidth) / 2) + Math.round(point?.x || 0),
-      screenY: position.y + Math.round(window.outerHeight - window.innerHeight) + Math.round(point?.y || 0),
+      point: point ? { x: point.x, y: point.y } : undefined,
+      viewport: { width: window.innerWidth, height: window.innerHeight },
       ...extra,
     };
+    if (p.platform !== 'darwin') {
+      const position = await window.runtime.WindowGetPosition();
+      request.screenX = position.x + Math.round((window.outerWidth - window.innerWidth) / 2) + Math.round(point?.x || 0);
+      request.screenY = position.y + Math.round(window.outerHeight - window.innerHeight) + Math.round(point?.y || 0);
+    }
     return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { off(); reject(new Error(`OS input ${action} did not acknowledge`)); }, 15000);
       const off = window.runtime.EventsOn('__dragfm_native_input_result__', (value) => {
         let response;
-        try { response = typeof value === 'string' ? JSON.parse(value) : value; } catch (error) { off(); reject(error); return; }
+        try { response = typeof value === 'string' ? JSON.parse(value) : value; } catch (error) { clearTimeout(timer); off(); reject(error); return; }
         if (response?.id !== request.id) return;
+        clearTimeout(timer);
         off();
         if (response.error) reject(new Error(response.error)); else resolve(response);
       });
@@ -87,6 +93,11 @@
     const api = window.go.webgui.App;
     window.runtime.WindowShow();
     window.runtime.WindowSetAlwaysOnTop(true);
+    if (p.platform === 'darwin') {
+      window.runtime.WindowSetSize(1080, 680);
+      window.runtime.WindowSetPosition(20, 40);
+      await wait('bounded native window', () => window.innerWidth <= 1100);
+    }
     window.runtime.EventsOn('terminal:cwd', (event) => { cwd[event.pane] = event; });
     window.runtime.EventsOn('terminal:data', (event) => { terminalData[event.pane] = ((terminalData[event.pane] || '') + atob(event.data)).slice(-65536); });
     const status = await api.VaultStatus();
@@ -111,7 +122,7 @@
         const source = hit(await wait('source row', () => row('left', name)));
         const destination = hit(await wait('destination row', () => row('right', 'archive')));
         await nativeInput('down', source);
-        await nativeInput('move', destination);
+        await nativeInput('drag', destination);
         await wait('visible drag highlight', () => row('right', 'archive').classList.contains('drop-target'));
         await nativeInput('up', destination);
         const action = await wait('transfer confirmation', () => [...document.querySelectorAll('.choice-button')].find((e) => e.querySelector('strong')?.textContent === choice));

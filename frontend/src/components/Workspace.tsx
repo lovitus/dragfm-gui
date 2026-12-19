@@ -18,19 +18,27 @@ function emptyListing(pane: PaneID, endpoint: string, path: string): DirectoryLi
 type DragState = { pane: PaneID; entry: FileEntry; x: number; y: number }
 
 export function resolveDropTarget(under: HTMLElement | null, sourcePane: PaneID, panePaths: Record<PaneID, string>): { pane: PaneID; directory: string } | null {
-  const paneElement = under?.closest<HTMLElement>('.file-pane[data-pane]')
+  const paneElement = under?.closest<HTMLElement>('[data-drop-root][data-pane]')
   const destinationPane = paneElement?.dataset.pane as PaneID | undefined
   if (!destinationPane || destinationPane === sourcePane) return null
-  const directoryRow = under?.closest<HTMLElement>('[data-drop-directory]')
-  return { pane: destinationPane, directory: directoryRow?.dataset.dropDirectory || panePaths[destinationPane] }
+  const row = under?.closest<HTMLElement>('.file-row')
+  if (row && !row.dataset.dropDirectory) return null
+  return { pane: destinationPane, directory: row?.dataset.dropDirectory || panePaths[destinationPane] }
+}
+
+function fileListFocused(target: EventTarget | null, allowUnfocused: boolean): boolean {
+  // A path change remounts the viewport and may leave focus on the body.
+  const focus = target === document.body ? document.activeElement : target
+  if (focus === document.body) return allowUnfocused
+  return focus instanceof Element && !isEditingTarget(focus) && !!focus.closest('.file-viewport')
 }
 
 export function shouldNavigateOnBackspace(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'metaKey' | 'target'>, modalOpen: boolean): boolean {
-  return !modalOpen && event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && !isEditingTarget(event.target)
+  return !modalOpen && event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && fileListFocused(event.target, true)
 }
 
 export function fileShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'metaKey' | 'target' | 'repeat'>, modalOpen: boolean): 'delete' | 'hash' | null {
-  if (modalOpen || event.repeat || event.ctrlKey || event.altKey || event.metaKey || isEditingTarget(event.target)) return null
+  if (modalOpen || event.repeat || event.ctrlKey || event.altKey || event.metaKey || !fileListFocused(event.target, false)) return null
   if (event.key.toLowerCase() === 'd') return 'delete'
   if (event.key.toLowerCase() === 'h') return 'hash'
   return null

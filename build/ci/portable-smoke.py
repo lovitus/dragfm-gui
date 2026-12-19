@@ -37,8 +37,9 @@ def main() -> None:
         user = subprocess.check_output(['whoami'], text=True).strip()
         subprocess.run(['icacls', str(root), '/inheritance:r', '/grant:r', user + ':(OI)(CI)F'], check=True, timeout=15)
     child = None
-    native_input = PortableInput()
+    native_input = PortableInput(evidence)
     try:
+        native_input.prepare_display()
         (root / 'SMOKE_ONLY').write_bytes(b'dragfm-native-smoke-v1\n')
         source, target = root / 'source', root / 'target'
         source.mkdir(); target.mkdir(); (target / 'archive').mkdir()
@@ -93,7 +94,7 @@ def main() -> None:
                                     if not isinstance(request, dict):
                                         raise ValueError('native input request must be a JSON object')
                                     response = {'id': request.get('id')}
-                                    native_input.perform(request)
+                                    native_input.perform(child, request)
                                 except Exception as error:
                                     input_errors.append(str(error))
                                     response = {'id': request.get('id') if isinstance(request, dict) else None, 'error': str(error)}
@@ -181,16 +182,25 @@ def main() -> None:
                 assert password.encode() not in (root / 'vault.json').read_bytes()
         (evidence / 'FILESYSTEM_VERIFIED.json').write_text(json.dumps(dict(success=True, checks=['copied/moved destination hash', 'move source removed', 'confirmed deletion', 'vault excludes plaintext master password'])) + '\n')
     finally:
-        native_input.close()
-        if child is not None and child.poll() is None:
-            if child.stdin is not None:
-                child.stdin.close()
-            child.kill(); child.wait(timeout=10)
-        (evidence / 'OS_INPUT_ACTIONS.json').write_text(json.dumps({
-            'actions': native_input.counts,
-            'screen': native_input.screen_size,
-        }, ensure_ascii=True, indent=2) + '\n')
-        shutil.rmtree(root)
+        try:
+            native_input.close()
+        finally:
+            try:
+                if child is not None and child.poll() is None:
+                    if child.stdin is not None:
+                        child.stdin.close()
+                    child.kill(); child.wait(timeout=10)
+            finally:
+                try:
+                    native_input.restore_display()
+                finally:
+                    try:
+                        (evidence / 'OS_INPUT_ACTIONS.json').write_text(json.dumps({
+                            'actions': native_input.counts,
+                            'screen': native_input.screen_size,
+                        }, ensure_ascii=True, indent=2) + '\n')
+                    finally:
+                        shutil.rmtree(root)
 
 
 if __name__ == '__main__':

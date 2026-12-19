@@ -89,7 +89,11 @@ jobs:
         with:
           python-version: '3.13'
       - name: Install hosted native input dependency
-        run: python -m pip install --disable-pip-version-check PyAutoGUI==0.9.54
+        run: |
+          python -m pip install --disable-pip-version-check PyAutoGUI==0.9.54
+          if [ "$TARGET_OS" = darwin ]; then
+            python -m pip install --disable-pip-version-check pyobjc-framework-ApplicationServices==12.2.2
+          fi
       - uses: actions/download-artifact@v4
         with:
           name: dragfm-gui-release-bundle
@@ -111,7 +115,6 @@ jobs:
             codesign --verify --verbose=2 unpacked/dragfm-gui/dragfm-gui
             python build/ci/portable-smoke.py unpacked/dragfm-gui/dragfm-gui
             if [ "$TARGET_ARCH" = arm64 ]; then
-              python -m pip install pyobjc-framework-ApplicationServices==12.2.2
               python build/ci/native-smoke.py unpacked/dragfm-gui/dragfm-gui
             fi
           fi

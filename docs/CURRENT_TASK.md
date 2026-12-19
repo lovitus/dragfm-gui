@@ -4,7 +4,17 @@
 
 维护入口：`cmd/dragfm-wails`。旧 `cmd/dragfm-gui` 是保留的 Fyne 原型，不应作为新版验收入口。
 
-## 当前游标：修正跨平台原生验收输入，重新取得六平台真实窗口证据
+## 当前游标：文件栏交互和 macOS arm64 候选
+
+上一候选 `3ed70f2` 的 GitHub-hosted 运行 `50492589534` 已通过，包括 macOS arm64 原生与解包验收。状态脚本首次超时后核对为仍在执行，未重复触发。另一次跨平台运行 `50492664795` 只有 Linux 两个架构通过。两台 Mac 在首次输入前得到屏幕外坐标，Windows 两个架构在按下和移动之后等待目录高亮超时。四份失败证据保存在本批私有目录 `/Users/fanli/.codex/private/dragfm-issue3-ci-4242e15/3ed70f2/`。用户尚未确认新的 Mac 版本，不启动六平台构建。
+
+本次候选收紧文件快捷键和接收拖放的区域，空白处点击显式聚焦列表，任务栏在高度不足时可滚动。示例保留单行多跳、密钥位置及三段 Markdown 结构，改用文档地址和占位口令。Mac 跨平台输入复用已有的窗口所属进程和 Quartz 映射，手动运行默认只选 Mac arm64。Windows 高亮超时仍未定位。标准构建与跨平台验收入口不同，前者成功不能证明后者通过。
+
+走读确认队列先注册 `access.approve`，策略执行保留这个上下文。本机授权会生成任务范围内的目标文件视图。尚未在用户原始权限环境复现，不据此宣称已解决。暂存文件归属或写进程状态不明时仍停止自动重试。
+
+下一步仅核对本候选的 PR 验证，要求旧实现出现四个错误落点和三个错误快捷键的指定失败、五个控制用例通过，再检查新实现及同源 Mac 成品。主流程通过后下载、校验并用隔离配置验收。PR 保持草稿，不合并或发布。
+
+## 历史游标：跨平台原生验收输入
 
 候选 `e02da70ab49c6387df2eb4bb055531ec2634fd20` 的唯一 macOS arm64 hosted workflow `50474722643` 已返回 `completed/success`。随后触发的六平台 native workflow `50486016136` 中六个平台均完成构建和窗口启动，但原生 smoke 在跨 WebView 合成输入处失败。Linux、Windows 和 macOS Intel 停在 `visible drag highlight`，macOS arm64 停在 `delete dialog`。失败证据显示不是编译或窗口启动失败。根因是 `portable-smoke.js` 直接用 PointerEvent 构造器，部分 WebKit/WebView2 不保留 `buttons` 和事件目标，且 `.click()` 不改变活动文件栏焦点。当前批次将敏感的拖放、行选择、快捷键和确认点击改为由 GitHub-hosted runner 上的 PyAutoGUI 发送真实 OS 事件，窗口坐标由 Wails 窗口位置和 renderer 视口计算。表单填充、路径提交和终端粘贴仍属于 renderer automation，不能把这条链描述成完整人工键盘验收。产品拖动、焦点和删除保护未修改，也没有保留 DOM 合成输入回退。
 

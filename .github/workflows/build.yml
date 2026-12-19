@@ -59,6 +59,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 3
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
@@ -92,6 +93,31 @@ jobs:
       - name: Verify SSH PTY startup with a fish login account against the old behavior
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
         run: python3 build/ci/connection-consistency-contrast.py --case fish-pty
+      - name: Confirm the seven file interaction regressions on the previous candidate
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=3ed70f21be99c6c3f8df1e539cc3fab8b499ec82
+          if [[ "$(git rev-parse "$CANDIDATE_SHA^")" != "$previous" ]]; then exit 0; fi
+          fixture="$RUNNER_TEMP/interaction-baseline"
+          mkdir -p "$fixture"
+          git archive HEAD:frontend | tar -x -C "$fixture"
+          ln -s "$PWD/frontend/node_modules" "$fixture/node_modules"
+          git show "$previous:frontend/src/components/Workspace.tsx" > "$fixture/src/components/Workspace.tsx"
+          report="$PWD/test-results/interaction-baseline.json"
+          code=0
+          npm --prefix "$fixture" test -- --run src/components/Workspace.test.tsx --reporter=json --outputFile="$report" || code=$?
+          test "$code" = 1
+          jq -e '
+            [.testResults[].assertionResults[]] as $cases |
+            [$cases[] | select(.status == "failed") | .failureMessages | join(" ")] as $errors |
+            (.numRuntimeErrorTestSuites // 0) == 0 and (.unhandledErrors // [] | length) == 0 and
+            ($errors | length) == 7 and
+            ([$errors[] | select(contains("DROP_OUTSIDE_DIRECTORY"))] | length) == 4 and
+            ([$errors[] | select(contains("TASK_CONTROL_FILE_ACTION"))] | length) == 3 and
+            ([$cases[] | select(.status == "passed")] | length) == 5
+          ' "$report"
       - name: Test frontend
         shell: bash
         run: |
