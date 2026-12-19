@@ -27,8 +27,7 @@ class PortableInput:
         size = self.ui.size()
         self.screen_size = {"width": int(size.width), "height": int(size.height)}
 
-    @staticmethod
-    def _point(request: dict[str, Any]) -> tuple[int, int]:
+    def _point(self, request: dict[str, Any]) -> tuple[int, int]:
         x, y = request.get("screenX"), request.get("screenY")
         if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
             raise ValueError("native input request has no absolute screen coordinate")

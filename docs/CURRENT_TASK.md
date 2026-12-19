@@ -10,6 +10,10 @@
 
 原候选的同源二进制、Mac 归档、源码归档、脱敏测试证据、PROVENANCE、原生收据和最终解包收据仍归档到 `dist/candidates/e02da70/`。本批只改 hosted native smoke 输入适配、跨平台 workflow 依赖和事实游标，未在本机重编译、重签名或覆盖用户保险库。提交后将以一个完整候选重新运行 GitHub-hosted 六平台 native workflow，再按平台收取二进制和原生证据；PR #4 继续保持 open/draft，不合并、不发布。
 
+当前冻结候选为 `b9c0662`。该提交同时补齐了 portable bridge 的提前退出/桥接失败收尾、受限日志、OS 输入动作收据、屏幕边界检查、release workflow 的 PyAutoGUI 依赖和公开证据过滤。已触发 hosted workflow `50489957992`，终态为六平台全部失败。六份脱敏报告的共同根因是 `build/ci/portable_input.py` 的 `_point` 被错误声明为静态方法，却访问了 `self.ui`，所以第一次原生输入前就抛出 `name 'self' is not defined`，产品窗口、PTY 和文件布局检查均已先完成。这个是验收入口缺陷，不是产品拖放或传输逻辑失败。
+
+2026-12-19 13:13 UTC 的状态脚本曾在指定仓库缺失上下文时返回 `unable to read run state`。随后已在 `lovitus/dragfm-gui` 仓库内核对同一 run 的终态并收取失败日志和六份证据摘要。当前批次修复 `_point` 实例方法，并将配置页和需求文档的 Markdown 示例换成用户指定的无空行格式。下一步是以一个完整候选提交重新触发 hosted workflow，先验证六平台输入桥恢复，再按真实产品行为处理剩余问题。
+
 Issue #3 A–P 仍不能全部勾选。当前 hosted 技术验收已通过，但用户自己的 shell 插件、终端滚动历史边界、深跳板/SOCKS/Hans 真实拓扑、控制机零落盘的 OS 级追踪和目标机器权限环境仍属于未验边界。以下历史游标保留旧候选事实，不把旧候选的本机观察移记为当前候选证据。
 
 ## 历史游标：手动刷新必须清除旧选中项并抢占自动刷新

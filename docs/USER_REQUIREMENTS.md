@@ -46,17 +46,17 @@
 ```md
 #主机
 ##主机名1
-uhome:"EXAMPLE_PASSWORD_1"@192.0.2.10:41122,/bin/bash
+uhome:"Su1!Y^b58k2G$)"@10.1.1.100:41122,/bin/bash
 ##主机名2
-uhome:"EXAMPLE_PASSWORD_2"@192.0.2.20:41122  uhome:"EXAMPLE_PASSWORD_3"@192.0.2.30:41122   uhome@192.0.2.40:41122 --keys ",,keyname1" ,/bin/zsh
+uhome:"Nw6%1^T0eJ!9aDx4m"@1.2.3.4:41122  uhome:"T^23#Rc09nU3"@5.6.7.8:41122   uhome@1.1.2.2:41122 --keys ",,keyname1" ,/bin/zsh
 ##主机名3我不写shell你用登录默认的
-demo:EXAMPLE_PASSWORD@192.0.2.50:22
+1:1@1.1.1.1:22
 #私钥
 ##keyname1
 abc...
 #socks池
 ##socksname1
-user1:EXAMPLE_PROXY_PASSWORD@192.0.2.60:1080
+user1:pass1@1.1.1.1:1080
 ```
 
 - 每次启动输入主密码；首次确认密码、必填 hint。Argon2id + XChaCha20-Poly1305，hint 明文、正文加密、原子写入、仅当前用户访问。

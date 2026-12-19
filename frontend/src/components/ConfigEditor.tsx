@@ -215,17 +215,17 @@ export default function ConfigEditor({ onClose, onSaved }: { onClose: () => void
           <p><code>##</code> 后面是名称，下一行是内容。不要缩进，不需要空行。</p>
           <pre>{`#主机
 ##主机名1
-uhome:"EXAMPLE_PASSWORD_1"@192.0.2.10:41122,/bin/bash
+uhome:"Su1!Y^b58k2G$)"@10.1.1.100:41122,/bin/bash
 ##主机名2
-uhome:"EXAMPLE_PASSWORD_2"@192.0.2.20:41122  uhome:"EXAMPLE_PASSWORD_3"@192.0.2.30:41122   uhome@192.0.2.40:41122 --keys ",,keyname1" ,/bin/zsh
+uhome:"Nw6%1^T0eJ!9aDx4m"@1.2.3.4:41122  uhome:"T^23#Rc09nU3"@5.6.7.8:41122   uhome@1.1.2.2:41122 --keys ",,keyname1" ,/bin/zsh
 ##主机名3我不写shell你用登录默认的
-demo:EXAMPLE_PASSWORD@192.0.2.50:22
+1:1@1.1.1.1:22
 #私钥
 ##keyname1
 abc...
 #socks池
 ##socksname1
-user1:EXAMPLE_PROXY_PASSWORD@192.0.2.60:1080`}</pre>
+user1:pass1@1.1.1.1:1080`}</pre>
           <p>主机可写一跳或整条 FlySSH 多跳路由。末尾的 <code>,/bin/zsh</code> 是指定 Shell；省略时使用登录默认 Shell。<code>--keys</code> 引用本配置中同名私钥。</p>
           <p>SOCKS 简写的密码按字面输入，<code>% # @</code> 不需要编码。旧配置迁移后的 <code>socks5://</code> 前缀表示保留 URL 编码语义。</p>
           <p><code>###root私钥</code> 每行写一个本保险库的私钥名，仅用于最后一跳的高权账户；不填写 <code>###root用户</code> 时使用 root。可只配私钥、不配 root 密码。普通路由的 <code>--keys</code> 不会自动借给不同的 root 账户；前面的跳板凭据不变。</p>
