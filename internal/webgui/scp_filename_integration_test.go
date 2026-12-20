@@ -62,7 +62,14 @@ func TestHostedQueuedSCPPreservesDistinctWhitespaceNames(t *testing.T) {
 			app.eventSink = func(name string, value any) {
 				if name == "challenge" {
 					challenge := value.(ChallengeModel)
-					app.ResolveChallenge(challenge.ID, false, "", false)
+					// Hans is an optional late fallback. Declining its risk in
+					// this SCP/stream contract test must skip that method and let
+					// the controller relay finish the filename assertion.
+					if challenge.AllowSkip {
+						app.SkipChallenge(challenge.ID)
+					} else {
+						app.ResolveChallenge(challenge.ID, false, "", false)
+					}
 				}
 				if name == "job:update" {
 					job := value.(JobUpdateModel)

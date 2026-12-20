@@ -3,6 +3,7 @@ package assets
 import (
 	"bytes"
 	"debug/elf"
+	"debug/macho"
 	"testing"
 )
 
@@ -53,6 +54,35 @@ func TestEmbeddedHans(t *testing.T) {
 			t.Fatalf("%s: %v", architecture, err)
 		}
 		assertStaticLinuxELF(t, architecture, binary, release.machine)
+		_ = binary.Close()
+	}
+}
+
+func TestEmbeddedDarwinHans(t *testing.T) {
+	for architecture, expected := range map[string]string{
+		"amd64": "d95312d19fcd8dc517a20d7dd7724fffb7dc5402c7a7575f9158487c9965f3b0",
+		"arm64": "64f97005304d50c8dc44d13c09feb7cd36d86b508a3292a295a8058ebc26befc",
+	} {
+		payload, hash, err := DarwinHans(architecture)
+		if err != nil {
+			t.Fatalf("%s: %v", architecture, err)
+		}
+		if len(payload) == 0 || hash != expected {
+			t.Fatalf("%s: payload=%d hash=%q", architecture, len(payload), hash)
+		}
+		binary, err := macho.NewFile(bytes.NewReader(payload))
+		if err != nil {
+			t.Fatalf("%s: %v", architecture, err)
+		}
+		want := macho.CpuAmd64
+		if architecture == "amd64" {
+			want = macho.CpuAmd64
+		} else {
+			want = macho.CpuArm64
+		}
+		if binary.Cpu != want {
+			t.Fatalf("%s: cpu=%v, want %v", architecture, binary.Cpu, want)
+		}
 		_ = binary.Close()
 	}
 }

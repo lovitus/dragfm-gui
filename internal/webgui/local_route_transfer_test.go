@@ -140,8 +140,8 @@ func TestLocalRemotePlanPlacesPoolsBeforeControllerRelay(t *testing.T) {
 		TargetCapabilities: transfer.EndpointCapabilities{Tools: map[string]bool{"ncat": true}},
 	}
 	attempts, _ := app.transferAttemptsWithSudoProbe(operation, preflight, func(string) error { return nil })
-	if len(attempts) != 7 {
-		t.Fatalf("local↔SSH plan length=%d want=7: %#v", len(attempts), attempts)
+	if len(attempts) != 8 {
+		t.Fatalf("local↔SSH plan length=%d want=8: %#v", len(attempts), attempts)
 	}
 	want := []struct {
 		tier   strategy.Tier
@@ -154,6 +154,7 @@ func TestLocalRemotePlanPlacesPoolsBeforeControllerRelay(t *testing.T) {
 		{strategy.Direct, strategy.NcatTar, false},
 		{strategy.SOCKSPool, "", true},
 		{strategy.JumpPool, "", true},
+		{strategy.Hans, "", true},
 		{strategy.ControllerRelay, strategy.MemoryStream, false},
 	}
 	for index, expected := range want {

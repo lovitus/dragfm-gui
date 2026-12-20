@@ -64,6 +64,9 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 				}})
 			}
 			a.appendLocalRouteAttempts(&attempts, operation, false)
+			attempts = append(attempts, strategy.Attempt{Tier: strategy.Hans, Group: true, Direction: direction, Risk: strategy.HansRisk, Run: func(ctx context.Context) error {
+				return a.runLocalHans(ctx, operation, preflight)
+			}})
 		}
 		if _, _, ok := remoteRemotePair(operation); ok {
 			for _, descriptor := range directRemotePlan(preflight, privateConnectionHosts(operation)) {
@@ -131,6 +134,11 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 		}
 	}
 	a.appendLocalRouteAttempts(&attempts, operation, true)
+	if _, direction, ok := localRemotePair(operation); ok {
+		attempts = append(attempts, strategy.Attempt{Tier: strategy.Hans, Group: true, Direction: direction, Risk: strategy.HansRisk, Run: func(ctx context.Context) error {
+			return a.runLocalHans(ctx, operation, preflight)
+		}})
+	}
 	var elevated *endpoint.SudoLocal
 	attempts = append(attempts, strategy.Attempt{Tier: strategy.ControllerRelay, Direction: strategy.TargetPull, Elevated: true, Method: strategy.MemoryStream, Risk: strategy.SudoRisk, Run: func(ctx context.Context) error {
 		if access := accessFor(ctx); access != nil {

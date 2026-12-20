@@ -1,5 +1,11 @@
 # 当前交付游标
 
+## 当前未验证增量：本机↔远端 Hans v1.7.0
+
+本批把原来只接受两个 SSH 远端端点的 Hans 阶段扩展到本机↔单远端传输。控制机复用官方 Hans v1.7.0 release 的 Linux、macOS arm64 和 macOS amd64 二进制，任务启动时写入 0700 临时目录，通过继承文件描述符传递随机 passphrase，不把凭据写入参数、环境或文件。远端沿用现有 SSH 路由和批准的 root/sudo agent 启动 Hans server，本机只启动 userspace client，在 loopback 暴露 SOCKS5。SOCKS 通过真实 IPv4 CONNECT 检查后，重新进入本机↔远端的 rsync、SCP、加密流、tar+ncat 和控制机中转规则。取消、失败和成功路径都会停止本机 client、远端 server 并清理各自任务范围临时目录，退出未确认时保留源并记录清理风险。
+
+源码、测试和官方 macOS Hans payload 尚未取得新的 GitHub-hosted workflow、macOS arm64 构建或解包验收证据。不能复用旧候选二进制或收据作为本批证明。下一步是冻结整批、推送一个候选、按现有 PR #4 主链运行 hosted workflow，并检查本机 Hans 失败时仍能回到控制机中转。
+
 ## 当前候选：本机↔远端已批准 root SSH 视图接入原生 rsync/SCP
 
 本批修复了本机↔单远端路径的一个真实策略缺口。此前远端高权文件视图只会进入 agent/SFTP 或加密流，原生 rsync/SCP 重新连接普通账号后会被安全跳过。现在直连、SOCKS 池和 SSH 跳板池都统一经过本机路由编排。任务已经批准远端高权视图且主机配置提供独立 `RootUser`、`RootPassword` 或 `RootKeyIDs` 时，程序沿用当前已选路由和指纹，仅替换最终 hop 为显式高权账号，使用该 root SSH 会话运行原生 rsync/SCP，同时保留本机侧已批准的 SudoLocal 视图和移动校验。普通账号凭据、代理和 agent key 不会借给 root。若只有 sudo 密码而没有独立 root SSH 凭据，仍跳过原生 rsync/SCP，继续使用已有加密流回退，避免把 sudo 密码注入原生协议流。

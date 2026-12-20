@@ -144,7 +144,7 @@ jobs:
           code=0
           (cd "$fixture" && xvfb-run -a go test -mod=vendor -tags=x11,webkit2_41 ./internal/webgui -run '^TestLocalRemotePlanPlacesPoolsBeforeControllerRelay$' -count=1) 2>&1 | tee "$RUNNER_TEMP/direct-ncat-baseline.log" || code=$?
           test "$code" = 1
-          grep -q 'local↔SSH plan length=6 want=7' "$RUNNER_TEMP/direct-ncat-baseline.log"
+          grep -q 'local↔SSH plan length=6 want=8' "$RUNNER_TEMP/direct-ncat-baseline.log"
       - name: Test all Go packages using the supported X11 build
         shell: bash
         run: |
