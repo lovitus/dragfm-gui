@@ -1,5 +1,11 @@
 # 当前交付游标
 
+## 当前工作状态（2026-12-20）
+
+候选 `808cca31a537c31919cade2038798bc23d05bbde` 已推送到 PR #4，workflow `50571759654` 的测试、源码、三组 SSH、macOS arm64 构建和原生验收已完成。首次 `ssh-core` 因 `TestHostedPOSIXWriterExitProtocol/stopped-directory` 的 hosted 时序抖动失败，失败 job 重跑后该作业通过。重跑的 `package-macos-candidate` 又因同一 run 的上一尝试 artifacts 收据带有旧 `attempt`，而打包脚本把当前 attempt 错当成身份边界而失败。该问题已在工作树中修正，保留 run、commit、tree、candidate 和文件摘要绑定，只允许同一 run 的合法 partial-rerun 复用成功 artifacts。此修复尚未推送或取得新的 hosted 结果。
+
+当前唯一下一步是把打包 rerun 兼容修复与本批直连 NcatTar 改动合并为一个候选提交并推送，然后继续使用 GitHub-hosted workflow 验证。PR #4 继续保持 `open`、`draft`，不合并、不发布、不构建其他平台。旧候选成品不能作为 `808cca3` 的验证证据。
+
 ## 当前候选验证状态（2026-12-20）
 
 候选 `38062a8e7e3d0c449071dd5c5bf3b5b97604e133` 已由 GitHub-hosted workflow `50565594115` 完整验证。八个作业全部成功，包含源码归档、前端与 Go 单元/竞态/vet、三组真实 SSH 分片、macOS arm64 原生窗口验收、候选打包和从发布包解包后的最终原生验收。随后新增了本机↔远端直连的 `tar+ncat` 排序项，当前工作树因此是待验证增量，不能继续把 `38062a8` 的旧收据当作新代码的完整证据。当前分支仍为 `fix/issue-3-acceptance`，PR #4 保持 `open`、`draft`，不合并、不发布。

@@ -60,10 +60,16 @@ def main() -> None:
     revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
     if revision != os.environ['GITHUB_SHA']:
         raise RuntimeError('Packaging checkout is not the validated event commit')
+    # A failed-job rerun keeps the same workflow run and legitimately reuses
+    # artifacts produced by successful jobs in the earlier attempt.  The
+    # artifact receipt's attempt is diagnostic metadata, not an identity
+    # boundary.  Bind every input to the immutable run/commit/tree/candidate
+    # instead, so a rerun cannot mix evidence from another workflow run while
+    # still allowing GitHub's supported partial-rerun behavior.
     identity = dict(commit=revision, event_commit=os.environ['GITHUB_SHA'],
                     tree=subprocess.check_output(['git', 'rev-parse', 'HEAD^{tree}'], text=True).strip(),
                     candidate_head=os.environ.get('CANDIDATE_SHA', revision),
-                    run=os.environ['GITHUB_RUN_ID'], attempt=os.environ['GITHUB_RUN_ATTEMPT'])
+                    run=os.environ['GITHUB_RUN_ID'])
     receipts = {}
     source_dir = artifacts / 'dragfm-gui-source'
     receipts[source_dir.name] = validated(source_dir, ('source',),
@@ -205,7 +211,7 @@ def main() -> None:
                       regression_passes=counts, platforms=platforms,
                       signing='macOS ad-hoc; no Developer ID/notarization or Windows publisher certificate',
                       event_commit=identity['event_commit'], candidate_head=identity['candidate_head'],
-                      tree=identity['tree'], workflow_attempt=identity['attempt'],
+                      tree=identity['tree'], workflow_attempt=os.environ['GITHUB_RUN_ATTEMPT'],
                       scope='macos-arm64-candidate' if candidate else 'six-platform-release-candidate',
                       status='unpublished; awaiting extracted-package verification and full requirements acceptance')
     (output / 'PROVENANCE.json').write_text(json.dumps(provenance, indent=2) + '\n')
