@@ -276,7 +276,22 @@ func TestQueuedSFTPTransferCancellationKeepsWorkspaceAndPending(t *testing.T) {
 				// shell and SSH server already use a 45-second lifetime, so the gate
 				// must allow the same route-local cleanup budget instead of turning
 				// slow but valid fallback selection into a false regression.
-				t.Fatal("real queued relay did not reach its payload READ/WRITE gate")
+				var recent []string
+				for len(recent) < 12 {
+					select {
+					case update := <-events:
+						recent = append(recent, fmt.Sprintf("%s/%s/%s", update.State, update.Stage, update.Message))
+					default:
+						if len(recent) == 0 {
+							recent = append(recent, "no queued job update")
+						}
+						break
+					}
+					if len(recent) > 0 && recent[len(recent)-1] == "no queued job update" {
+						break
+					}
+				}
+				t.Fatalf("real queued relay did not reach its payload READ/WRITE gate; recent=%s", strings.Join(recent, " | "))
 			}
 			awaitCommandEvent(t, events, firstID, func(job outputJobWire) bool {
 				return job.State == "running" && job.Stage == "copy"
