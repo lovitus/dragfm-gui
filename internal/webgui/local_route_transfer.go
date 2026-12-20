@@ -297,13 +297,32 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 	} else {
 		routed.Source = connected
 	}
+	// An approved remote high-privilege view may be backed by a configured
+	// root SSH identity. In that case use a real root SSH session for native
+	// rsync/SCP instead of reconnecting the ordinary browsing account. The
+	// sudo-backed view deliberately falls through to the encrypted agent path
+	// below because a sudo password cannot safely be injected into the native
+	// rsync/SCP protocol stream.
+	remoteSide := strategy.TargetPull
+	if direction == strategy.TargetPull {
+		remoteSide = strategy.SourcePush
+	}
+	if access := accessFor(ctx); access != nil && access.files[remoteSide] != nil && (method == strategy.Rsync || method == strategy.SCP) {
+		rootRemote, rootErr := a.openLocalElevatedNativeRemote(ctx, connected, host, access, direction)
+		if rootErr == nil {
+			defer rootRemote.Close()
+			rootOperation := localRoutedOperationWithRemote(access, operation, rootRemote, direction)
+			nativeCtx := context.WithValue(ctx, preserveNativeRemoteKey{}, true)
+			if method == strategy.Rsync {
+				return runRsync(nativeCtx, rootRemote, rootOperation)
+			}
+			return runFlySSHSCP(nativeCtx, rootRemote, rootOperation)
+		}
+		return retryableLocalRouteFailure(ctx, fmt.Errorf("已批准远端高权视图无法建立 root SSH 原生通道：%w", rootErr))
+	}
 	routed = fileOperationKeepingRemote(ctx, routed, connected)
 	elevatedRemoteFiles := false
 	if access := accessFor(ctx); access != nil {
-		remoteSide := strategy.TargetPull
-		if direction == strategy.TargetPull {
-			remoteSide = strategy.SourcePush
-		}
 		if access.files[remoteSide] != nil && !isLocalEndpoint(access.files[remoteSide]) {
 			var architecture strings.Builder
 			if err := connected.Exec(ctx, "uname -m", endpoint.ExecOptions{Stdout: &architecture}); err != nil {
@@ -353,6 +372,66 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 	default:
 		return fmt.Errorf("本机↔远端路由不支持方法 %s", method)
 	}
+}
+
+// localRoutedOperationWithRemote keeps any separately approved local file
+// view while replacing the remote side with the explicitly configured root
+// SSH session. It must not call fileOperationKeepingRemote because that helper
+// intentionally restores the task's ordinary remote file view by endpoint
+// name, which would undo this root-account selection.
+func localRoutedOperationWithRemote(access *transferAccess, operation transfer.Operation, remote *endpoint.Remote, direction strategy.Direction) transfer.Operation {
+	result := operation
+	if direction == strategy.SourcePush {
+		result.Destination = remote
+		if access.files[strategy.SourcePush] != nil && isLocalEndpoint(access.files[strategy.SourcePush]) {
+			result.Source = access.files[strategy.SourcePush]
+		}
+	} else {
+		result.Source = remote
+		if access.files[strategy.TargetPull] != nil && isLocalEndpoint(access.files[strategy.TargetPull]) {
+			result.Destination = access.files[strategy.TargetPull]
+		}
+	}
+	result.Baseline = access.baseline
+	result.PreserveOwner = access.files[strategy.TargetPull] != nil
+	return result
+}
+
+// openLocalElevatedNativeRemote dials the same selected route as the current
+// local↔remote candidate, then changes only the final hop to the host's
+// explicitly configured high-privilege account. No ordinary key, agent key or
+// saved ordinary password is reused for that account.
+func (a *App) openLocalElevatedNativeRemote(ctx context.Context, connected *endpoint.Remote, host config.Host, access *transferAccess, direction strategy.Direction) (*endpoint.Remote, error) {
+	if connected == nil {
+		return nil, errors.New("高权原生通道缺少已选路由")
+	}
+	route, err := a.rootRouteForHost(ctx, connected.Route(), host)
+	if err != nil {
+		return nil, err
+	}
+	if len(route.Hops) == 0 {
+		return nil, errors.New("高权原生通道没有 SSH hop")
+	}
+	final := route.Hops[len(route.Hops)-1]
+	rootRemote, err := endpoint.DialSSH(ctx, connected.Name(), final.HostKey.PinnedSHA256, route)
+	if err != nil {
+		return nil, err
+	}
+	// Make the account transition explicit in the task scope. This guards
+	// against a future caller accidentally using the root route without the
+	// already-approved side and keeps this helper tied to the current job.
+	if access == nil || access.files[directionForRemoteSide(direction)] == nil {
+		_ = rootRemote.Close()
+		return nil, errors.New("高权原生通道缺少对应的任务批准")
+	}
+	return rootRemote, nil
+}
+
+func directionForRemoteSide(direction strategy.Direction) strategy.Direction {
+	if direction == strategy.SourcePush {
+		return strategy.TargetPull
+	}
+	return strategy.SourcePush
 }
 
 // runLocalEncryptedStream uses the Linux helper only on the remote side and

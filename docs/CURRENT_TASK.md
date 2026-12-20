@@ -1,5 +1,11 @@
 # 当前交付游标
 
+## 当前候选：本机↔远端已批准 root SSH 视图接入原生 rsync/SCP
+
+本批修复了本机↔单远端路径的一个真实策略缺口。此前远端高权文件视图只会进入 agent/SFTP 或加密流，原生 rsync/SCP 重新连接普通账号后会被安全跳过。现在直连、SOCKS 池和 SSH 跳板池都统一经过本机路由编排。任务已经批准远端高权视图且主机配置提供独立 `RootUser`、`RootPassword` 或 `RootKeyIDs` 时，程序沿用当前已选路由和指纹，仅替换最终 hop 为显式高权账号，使用该 root SSH 会话运行原生 rsync/SCP，同时保留本机侧已批准的 SudoLocal 视图和移动校验。普通账号凭据、代理和 agent key 不会借给 root。若只有 sudo 密码而没有独立 root SSH 凭据，仍跳过原生 rsync/SCP，继续使用已有加密流回退，避免把 sudo 密码注入原生协议流。
+
+新增行为测试核对 root 原生操作不会把批准的本机文件视图替换回普通 Local，也不丢失任务 baseline 和 ownership 标记。最终候选 `4ae933a280377eff862f5f60e4c491666a109ebb` 已推送到 PR #4，GitHub-hosted workflow `50585512196` 的源码、Go/前端、三组真实 SSH、macOS arm64 原生构建、打包和解包后独立验收全部成功。当前 macOS arm64 单文件已收回至 `dist/candidates/4ae933a/dragfm-gui-darwin-arm64`，SHA-256 为 `acfbeb2028ae20ff1028ad4ca08967ac43ac54fbcb0f96228a4fb217251d5673`。发布包 SHA-256 为 `1e78e19dfca06d76dca4f4e86ec0938e855a3fd224c49cb04da0841bd6a7251d`。来源收据绑定 candidate head、tree、workflow run、source archive 和 packaged acceptance。技术验收不等同于用户在自己 macOS 环境中的人工验收，PR 继续保持 draft，不合并、不发布。
+
 ## 当前工作状态（2026-12-20）
 
 候选 `c5d0826efc98926f5d42b2c9cb82322c7db38a81` 已推送到 PR #4。GitHub-hosted workflow `50574453342` 的八个作业全部成功，包含测试、源码、三组真实 SSH、macOS arm64 原生窗口、候选打包和从发布包解包后的最终原生验收。`ssh-core` 在前一候选的首次运行中曾因 `TestHostedPOSIXWriterExitProtocol/stopped-directory` 时序抖动失败，失败 job 重跑后通过。随后发现的打包 rerun 收据问题已作为同批修复，当前打包脚本按不可变的 run、commit、tree、candidate 和文件摘要绑定证据，允许同一 workflow run 的合法 partial-rerun 复用前一尝试成功产物，不把 attempt 当作身份边界。
@@ -7,6 +13,12 @@
 当前 macOS arm64 单文件已收回到 `dist/candidates/c5d0826/dragfm-gui-darwin-arm64`，SHA-256 为 `f7069638c5176d056f12db5f0153401ce0f1fdd130dfda4e6295b2c912fb73d8`。候选发布包为 `dist/candidates/c5d0826/dragfm-gui-darwin-arm64.tar.gz`，SHA-256 为 `c561664843435b37e1466f1baf419f4b55f1e698ccb3ff71f0b399eea9aa3c5e`。构建成品、发布包内二进制和解包后二进制逐字节一致。收据同时核对了 candidate head、workflow run、事件提交、tree、源代码归档、SHA256 manifest、原生验收及打包拒绝对照。PR #4 仍为 `open`、`draft`，不合并、不发布、不构建其他平台。
 
 这仍是技术验收完成，不等同于用户在自己的 macOS 环境中的最终人工验收。首次启动、真实主机配置、复杂网络拓扑和用户终端参数仍需在用户环境中确认。
+
+## 当前工作状态（2026-12-20）
+
+候选 `34297c435888976e62ffdf8bc7e60eee7c453fcd` 已在 workflow `50577713268` 完整通过八个 hosted 作业。该批把远端 SOCKS 池改为严格以三次 TCP 探测得到的 `bestRTT` 排序，`LastSuccess` 只作为相同 RTT 的稳定次序，不再让过期成功记录压过当前更快代理。macOS arm64 成品已收回至 `dist/candidates/34297c4/dragfm-gui-darwin-arm64`，SHA-256 为 `cb80e05ae064a9dc9203211bc452bfd346dbb02b6f474ded6f40ef12b53a41ba`。发布包为 `dist/candidates/34297c4/dragfm-gui-darwin-arm64.tar.gz`，SHA-256 为 `48b53dff07ca92f0aaa136e212868e69eba14152606facf52ba731b4a8b05f64`，构建、归档内和解包后二进制逐字节一致。
+
+需求审计仍未结案。下一优先级是把已批准远端高权视图的本机↔远端原生 rsync/SCP 路径与当前安全的加密流回退分开实现并验证，之后继续处理本机↔远端 Hans 能力和控制机零落盘的 OS 级取证。PR #4 继续保持 `open`、`draft`，不合并、不发布、不构建其他平台。
 
 ## 当前增量：SOCKS 池严格按实时 TCP 中位 RTT 排序（待 hosted 验证）
 

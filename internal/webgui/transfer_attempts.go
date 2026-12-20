@@ -48,10 +48,10 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 		}
 		if remote, direction, ok := localRemotePair(operation); ok {
 			attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.Rsync, Run: func(ctx context.Context) error {
-				return runRsync(ctx, remote, operation)
+				return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, strategy.Rsync)
 			}})
 			attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.SCP, Run: func(ctx context.Context) error {
-				return runFlySSHSCP(ctx, remote, operation)
+				return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, strategy.SCP)
 			}})
 			if localDirectEncryptedStreamSafe(preflight.Source) {
 				attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.EncryptedStream, Run: func(ctx context.Context) error {
@@ -117,6 +117,18 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 	}
 	if !requiresSudo {
 		return attempts, a.transferApproval("", nil, operation, remoteSudo)
+	}
+	// A protected local destination can still use the direct route. Keep the
+	// native methods ahead of SOCKS/jump/controller relay so an approved root
+	// SSH view on the remote side gets the same rsync/SCP opportunity as an
+	// ordinary local destination.
+	if remote, direction, ok := localRemotePair(operation); ok {
+		for _, method := range []strategy.Method{strategy.Rsync, strategy.SCP} {
+			method := method
+			attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: method, Risk: strategy.SudoRisk, Run: func(ctx context.Context) error {
+				return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, method)
+			}})
+		}
 	}
 	a.appendLocalRouteAttempts(&attempts, operation, true)
 	var elevated *endpoint.SudoLocal

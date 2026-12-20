@@ -14,6 +14,7 @@ import (
 )
 
 type transferAccessKey struct{}
+type preserveNativeRemoteKey struct{}
 
 // One queue job owns its two permission decisions, two file views and one
 // source baseline. Direction changes never swap those endpoint identities.
@@ -73,6 +74,14 @@ func fileOperation(ctx context.Context, operation transfer.Operation) transfer.O
 func fileOperationKeepingRemote(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote) transfer.Operation {
 	access := accessFor(ctx)
 	if access == nil || remote == nil {
+		return operation
+	}
+	// Native elevated local↔remote methods have already replaced the remote
+	// endpoint with an explicitly authenticated root SSH session. Do not map it
+	// back to the task's ordinary browsing view by matching the display name.
+	if preserve, _ := ctx.Value(preserveNativeRemoteKey{}).(bool); preserve {
+		operation.Baseline = access.baseline
+		operation.PreserveOwner = access.files[strategy.TargetPull] != nil
 		return operation
 	}
 	// A routed high-privilege file channel is already the task-approved view
