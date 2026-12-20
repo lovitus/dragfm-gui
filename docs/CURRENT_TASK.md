@@ -2,9 +2,15 @@
 
 ## 当前工作状态（2026-12-20）
 
-候选 `808cca31a537c31919cade2038798bc23d05bbde` 已推送到 PR #4，workflow `50571759654` 的测试、源码、三组 SSH、macOS arm64 构建和原生验收已完成。首次 `ssh-core` 因 `TestHostedPOSIXWriterExitProtocol/stopped-directory` 的 hosted 时序抖动失败，失败 job 重跑后该作业通过。重跑的 `package-macos-candidate` 又因同一 run 的上一尝试 artifacts 收据带有旧 `attempt`，而打包脚本把当前 attempt 错当成身份边界而失败。该问题已在工作树中修正，保留 run、commit、tree、candidate 和文件摘要绑定，只允许同一 run 的合法 partial-rerun 复用成功 artifacts。此修复尚未推送或取得新的 hosted 结果。
+候选 `c5d0826efc98926f5d42b2c9cb82322c7db38a81` 已推送到 PR #4。GitHub-hosted workflow `50574453342` 的八个作业全部成功，包含测试、源码、三组真实 SSH、macOS arm64 原生窗口、候选打包和从发布包解包后的最终原生验收。`ssh-core` 在前一候选的首次运行中曾因 `TestHostedPOSIXWriterExitProtocol/stopped-directory` 时序抖动失败，失败 job 重跑后通过。随后发现的打包 rerun 收据问题已作为同批修复，当前打包脚本按不可变的 run、commit、tree、candidate 和文件摘要绑定证据，允许同一 workflow run 的合法 partial-rerun 复用前一尝试成功产物，不把 attempt 当作身份边界。
 
-当前唯一下一步是把打包 rerun 兼容修复与本批直连 NcatTar 改动合并为一个候选提交并推送，然后继续使用 GitHub-hosted workflow 验证。PR #4 继续保持 `open`、`draft`，不合并、不发布、不构建其他平台。旧候选成品不能作为 `808cca3` 的验证证据。
+当前 macOS arm64 单文件已收回到 `dist/candidates/c5d0826/dragfm-gui-darwin-arm64`，SHA-256 为 `f7069638c5176d056f12db5f0153401ce0f1fdd130dfda4e6295b2c912fb73d8`。候选发布包为 `dist/candidates/c5d0826/dragfm-gui-darwin-arm64.tar.gz`，SHA-256 为 `c561664843435b37e1466f1baf419f4b55f1e698ccb3ff71f0b399eea9aa3c5e`。构建成品、发布包内二进制和解包后二进制逐字节一致。收据同时核对了 candidate head、workflow run、事件提交、tree、源代码归档、SHA256 manifest、原生验收及打包拒绝对照。PR #4 仍为 `open`、`draft`，不合并、不发布、不构建其他平台。
+
+这仍是技术验收完成，不等同于用户在自己的 macOS 环境中的最终人工验收。首次启动、真实主机配置、复杂网络拓扑和用户终端参数仍需在用户环境中确认。
+
+## 当前增量：SOCKS 池严格按实时 TCP 中位 RTT 排序（待 hosted 验证）
+
+需求审计发现远端↔远端 `runSOCKSPool` 在三次 TCP 探测后仍先按 `LastSuccess` 提升旧缓存，再比较实时 RTT，可能让一个已成功但当前明显更慢的代理先被尝试。当前增量改为实时 `bestRTT` 主排序，`LastSuccess` 只作为相同 RTT 的稳定次序，不改变 SSH 跳板的按主机对缓存复用策略。新增行为回归验证“慢缓存不会压过快新代理”和“双侧可达时取更低的实际发起端 RTT”。本地定向测试已通过，尚未提交、推送或取得新的 hosted 结果。
 
 ## 当前候选验证状态（2026-12-20）
 
