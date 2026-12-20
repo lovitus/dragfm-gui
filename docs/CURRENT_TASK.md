@@ -2,9 +2,9 @@
 
 ## 当前已验证候选（2026-12-20）
 
-最终批次提交 `3c9b42e595685df8fc1b719586ebcf4b1d894441` 已由 GitHub-hosted workflow `50623388386` 完整通过。source、Go 单元/竞态/vet、SSH core/transports/protected、macOS arm64 原生窗口、候选打包和从归档解包后的独立原生验收全部成功。原生验收中的 challenge 处理保持严格匹配。它接受明确的 Hans v5 风险确认，并对没有配置凭据且 `allowSkip=true` 的远端源/目标提权方法选择“跳过此类方法”，未知 challenge 仍然失败。该修复只影响验收夹具，不改变生产认证、提权或风险语义。
+已验证代码提交 `18360b84c9199556d9a8b3a59eed36df35b7d524` 由 GitHub-hosted workflow `50626851410` 完整通过。source、Go 单元/竞态/vet、SSH core/transports/protected、macOS arm64 原生窗口、候选打包和从归档解包后的独立原生验收全部成功。原生验收中的 challenge 处理保持严格匹配。它接受明确的 Hans v5 风险确认，并对没有配置凭据且 `allowSkip=true` 的远端源/目标提权方法选择“跳过此类方法”，未知 challenge 仍然失败。该修复只影响验收夹具，不改变生产认证、提权或风险语义。
 
-当前 macOS arm64 单文件已收回至 `dist/candidates/3c9b42e/dragfm-gui-darwin-arm64`。SHA-256 为 `63b180664a29c0e61d7effcf39937372b292e00894f48212dd658fb952e34428`。对应候选归档 SHA-256 为 `b6e3ab8a9bb1381cb0e7ae682be24608d2e32a1a4b85619523d9728c20a72bef`。来源和打包收据位于 `/Volumes/micron512g/tmp-project/codex-artifacts/dragfm-gui/issue3-final/`，绑定了 candidate head、workflow run、tree、source archive、原生验收和解包后二进制摘要。PR #4 继续保持 `open`、`draft`，不合并、不发布，也没有构建其他平台或架构。
+当前 macOS arm64 单文件已收回至 `dist/candidates/18360b8/dragfm-gui-darwin-arm64`。SHA-256 为 `63b180664a29c0e61d7effcf39937372b292e00894f48212dd658fb952e34428`。对应候选归档 SHA-256 为 `0e89f0b36194d27e860ce84b00a02f0477838249a094489251daf6050ab1b6ae`。来源和打包收据位于 `/Volumes/micron512g/tmp-project/codex-artifacts/dragfm-gui/issue3-final/`，绑定了 candidate head、workflow run、tree、source archive、原生验收和解包后二进制摘要。PR #4 继续保持 `open`、`draft`，不合并、不发布，也没有构建其他平台或架构。
 
 本结果是 hosted 技术验收，不替代用户在自己 macOS 环境中的人工验收。真实主机配置、复杂网络拓扑、用户终端参数和需求审计中列出的延期边界仍需单独确认。系统级规则和全局审批配置未被修改。
 
