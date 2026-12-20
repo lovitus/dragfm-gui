@@ -2,7 +2,10 @@ package localhans
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +23,19 @@ import (
 )
 
 const outputLimit = 8192
+
+const (
+	cacheDirectoryName = "dragfm-gui/hans"
+	markerName         = ".dragfm-owner-v1"
+	markerVersion      = 1
+	staleAfter         = 24 * time.Hour
+)
+
+type ownershipMarker struct {
+	Version int       `json:"version"`
+	Created time.Time `json:"created"`
+	Nonce   string    `json:"nonce"`
+}
 
 // Process owns one task-scoped Hans process and its private temporary files.
 // The passphrase is written through an inherited descriptor and never appears
@@ -148,6 +164,7 @@ func prepare(binary []byte) (string, string, string, error) {
 	if err := os.Chmod(cacheRoot, 0700); err != nil {
 		return "", "", "", fmt.Errorf("限制本机 Hans 私有缓存目录权限: %w", err)
 	}
+	cleanupStale(cacheRoot, time.Now())
 	directory, err := os.MkdirTemp(cacheRoot, ".dragfm-hans-")
 	if err != nil {
 		return "", "", "", err
@@ -156,6 +173,20 @@ func prepare(binary []byte) (string, string, string, error) {
 		_ = os.RemoveAll(directory)
 		return "", "", "", err
 	}
+	nonceBytes := make([]byte, 16)
+	if _, err := rand.Read(nonceBytes); err != nil {
+		_ = os.RemoveAll(directory)
+		return "", "", "", fmt.Errorf("生成本机 Hans 临时目录标记: %w", err)
+	}
+	marker, err := json.Marshal(ownershipMarker{Version: markerVersion, Created: time.Now().UTC(), Nonce: hex.EncodeToString(nonceBytes)})
+	if err != nil {
+		_ = os.RemoveAll(directory)
+		return "", "", "", err
+	}
+	if err := os.WriteFile(filepath.Join(directory, markerName), marker, 0600); err != nil {
+		_ = os.RemoveAll(directory)
+		return "", "", "", fmt.Errorf("写入本机 Hans 临时目录标记: %w", err)
+	}
 	binaryPath := filepath.Join(directory, "hans")
 	identity := filepath.Join(directory, "identity.key")
 	if err := os.WriteFile(binaryPath, binary, 0700); err != nil {
@@ -163,6 +194,32 @@ func prepare(binary []byte) (string, string, string, error) {
 		return "", "", "", err
 	}
 	return directory, binaryPath, identity, nil
+}
+
+func cleanupStale(root string, now time.Time) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), ".dragfm-hans-") {
+			continue
+		}
+		directory := filepath.Join(root, entry.Name())
+		info, err := os.Stat(directory)
+		if err != nil || info.Mode().Perm() != 0700 {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(directory, markerName))
+		if err != nil {
+			continue
+		}
+		var marker ownershipMarker
+		if json.Unmarshal(data, &marker) != nil || marker.Version != markerVersion || marker.Nonce == "" || marker.Created.IsZero() || now.Sub(marker.Created) <= staleAfter {
+			continue
+		}
+		_ = os.RemoveAll(directory)
+	}
 }
 
 func start(ctx context.Context, binaryPath, directory string, args []string, passphrase, sudoPassword string, elevated bool) (*Process, error) {
