@@ -86,6 +86,13 @@ func ncatCarrier(ctx context.Context, upstream net.Conn) (net.Conn, error) {
 	return &carrierConn{Conn: front, stop: stop, cleanup: cleanup, done: done}, nil
 }
 
+// NcatCarrier exposes the hardened ncat bridge to controller-side transfer
+// paths. It keeps the same one-use loopback, lifecycle lease and bounded
+// shutdown behavior as remote helper carriers.
+func NcatCarrier(ctx context.Context, upstream net.Conn) (net.Conn, error) {
+	return ncatCarrier(ctx, upstream)
+}
+
 type carrierConn struct {
 	net.Conn
 	stop    func() bool

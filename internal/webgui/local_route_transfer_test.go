@@ -135,7 +135,8 @@ func TestLocalRemotePlanPlacesPoolsBeforeControllerRelay(t *testing.T) {
 		Source: local, Destination: remote,
 		SourcePath: "/source", TargetPath: "/target",
 	}
-	attempts, _ := app.transferAttemptsWithSudoProbe(operation, transfer.PreflightReport{}, func(string) error { return nil })
+	preflight := transfer.PreflightReport{}
+	attempts, _ := app.transferAttemptsWithSudoProbe(operation, preflight, func(string) error { return nil })
 	if len(attempts) != 6 {
 		t.Fatalf("local↔SSH plan length=%d want=6: %#v", len(attempts), attempts)
 	}

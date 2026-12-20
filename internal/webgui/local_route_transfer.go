@@ -20,6 +20,7 @@ import (
 
 	"github.com/flyssh/flyssh/pkg/connector"
 	flysocks "github.com/flyssh/flyssh/pkg/socks"
+	"github.com/lovitus/dragfm-gui/internal/agentservice"
 	"github.com/lovitus/dragfm-gui/internal/config"
 	"github.com/lovitus/dragfm-gui/internal/endpoint"
 	"github.com/lovitus/dragfm-gui/internal/remoteagent"
@@ -297,6 +298,7 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 		routed.Source = connected
 	}
 	routed = fileOperationKeepingRemote(ctx, routed, connected)
+	elevatedRemoteFiles := false
 	if access := accessFor(ctx); access != nil {
 		remoteSide := strategy.TargetPull
 		if direction == strategy.TargetPull {
@@ -322,13 +324,24 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 			} else {
 				routed.Destination = files
 			}
+			elevatedRemoteFiles = true
 			routed.PreserveOwner = access.files[strategy.TargetPull] != nil
 		}
 	}
 	switch method {
 	case strategy.Rsync:
+		// runRsync reconnects the ordinary SSH account and therefore cannot
+		// honor the elevated file view above. Let the queued encrypted stream
+		// attempt use the approved privileged channel instead of reporting a
+		// misleading permission failure from a lower-privilege subprocess.
+		if elevatedRemoteFiles {
+			return errors.New("远端已使用提权文件视图，rsync 改用加密流")
+		}
 		return runRsync(ctx, connected, routed)
 	case strategy.SCP:
+		if elevatedRemoteFiles {
+			return errors.New("远端已使用提权文件视图，SCP 改用加密流")
+		}
 		return runFlySSHSCP(ctx, connected, routed)
 	case strategy.MemoryStream:
 		_, err := transfer.Run(ctx, routed)
@@ -336,11 +349,7 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 	case strategy.EncryptedStream:
 		return a.runLocalEncryptedStream(ctx, routed, connected, direction)
 	case strategy.NcatTar:
-		// The controller is not a Linux transfer endpoint and must not silently
-		// claim that a local ncat/tar route was used. The real ncat strategy is
-		// retained for remote↔remote/Hans paths; local↔SSH falls through to the
-		// authenticated agent stream or controller relay below.
-		return errors.New("本机↔远端不支持控制机侧 tar+ncat 载体")
+		return a.runLocalNcatTar(ctx, routed, connected, direction)
 	default:
 		return fmt.Errorf("本机↔远端路由不支持方法 %s", method)
 	}
@@ -353,8 +362,16 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 // destination staged until the helper has acknowledged the archive, and then
 // reuses the ordinary SHA-256 move gate.
 func (a *App) runLocalEncryptedStream(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, direction strategy.Direction) (resultErr error) {
+	return a.runLocalCarrierStream(ctx, operation, remote, direction, strategy.EncryptedStream, "")
+}
+
+func (a *App) runLocalNcatTar(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, direction strategy.Direction) error {
+	return a.runLocalCarrierStream(ctx, operation, remote, direction, strategy.NcatTar, "ncat")
+}
+
+func (a *App) runLocalCarrierStream(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, direction strategy.Direction, method strategy.Method, carrier string) (resultErr error) {
 	if access := accessFor(ctx); access != nil {
-		if err := strategy.Authorize(ctx, strategy.Attempt{Direction: direction, Method: strategy.EncryptedStream}, strategy.ListenRisk); err != nil {
+		if err := strategy.Authorize(ctx, strategy.Attempt{Direction: direction, Method: method}, strategy.ListenRisk); err != nil {
 			return err
 		}
 	}
@@ -388,12 +405,12 @@ func (a *App) runLocalEncryptedStream(ctx context.Context, operation transfer.Op
 
 	partial := operation.TargetPath + ".dragfm-partial-" + randomTransferToken(8)
 	if direction == strategy.SourcePush {
-		return a.runLocalEncryptedPush(ctx, operation, remote, agent, before, partial)
+		return a.runLocalEncryptedPush(ctx, operation, remote, agent, before, partial, carrier)
 	}
-	return a.runLocalEncryptedPull(ctx, operation, remote, agent, before, partial)
+	return a.runLocalEncryptedPull(ctx, operation, remote, agent, before, partial, carrier)
 }
 
-func (a *App) runLocalEncryptedPush(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, agent *remoteagent.Session, before transfer.Manifest, partial string) (retErr error) {
+func (a *App) runLocalEncryptedPush(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, agent *remoteagent.Session, before transfer.Manifest, partial, carrier string) (retErr error) {
 	var activeJob string
 	var lastErr error
 	for _, port := range randomPorts(5) {
@@ -407,7 +424,7 @@ func (a *App) runLocalEncryptedPush(ctx context.Context, operation transfer.Oper
 			continue
 		}
 		activeJob = job
-		conn, dialErr := dialLocalStream(ctx, remote, candidate, token)
+		conn, dialErr := dialLocalStreamCarrier(ctx, remote, candidate, token, carrier)
 		connected := dialErr == nil
 		if dialErr == nil {
 			stopConnection := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -457,7 +474,7 @@ func (a *App) runLocalEncryptedPush(ctx context.Context, operation transfer.Oper
 	return lastErr
 }
 
-func (a *App) runLocalEncryptedPull(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, agent *remoteagent.Session, before transfer.Manifest, partial string) (retErr error) {
+func (a *App) runLocalEncryptedPull(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote, agent *remoteagent.Session, before transfer.Manifest, partial, carrier string) (retErr error) {
 	var lastErr error
 	for _, port := range randomPorts(5) {
 		if err := ctx.Err(); err != nil {
@@ -469,7 +486,7 @@ func (a *App) runLocalEncryptedPull(ctx context.Context, operation transfer.Oper
 			lastErr = fmt.Errorf("远端发送端口 %d: %w", port, err)
 			continue
 		}
-		conn, dialErr := dialLocalStream(ctx, remote, listener, token)
+		conn, dialErr := dialLocalStreamCarrier(ctx, remote, listener, token, carrier)
 		connected := dialErr == nil
 		if dialErr == nil {
 			stopConnection := context.AfterFunc(ctx, func() { _ = conn.Close() })
@@ -519,6 +536,10 @@ func (a *App) runLocalEncryptedPull(ctx context.Context, operation transfer.Oper
 }
 
 func dialLocalStream(ctx context.Context, remote *endpoint.Remote, listener remoteagent.Listener, token string) (net.Conn, error) {
+	return dialLocalStreamCarrier(ctx, remote, listener, token, "")
+}
+
+func dialLocalStreamCarrier(ctx context.Context, remote *endpoint.Remote, listener remoteagent.Listener, token, carrier string) (net.Conn, error) {
 	if len(listener.Addresses) == 0 {
 		return nil, errors.New("远端 agent 未返回监听地址")
 	}
@@ -538,6 +559,13 @@ func dialLocalStream(ctx context.Context, remote *endpoint.Remote, listener remo
 	}
 	if raw == nil {
 		return nil, fmt.Errorf("SSH 到远端 agent 监听失败: %w", lastErr)
+	}
+	if carrier == "ncat" {
+		wrapped, err := agentservice.NcatCarrier(ctx, raw)
+		if err != nil {
+			return nil, err
+		}
+		raw = wrapped
 	}
 	pin, err := hex.DecodeString(listener.Pin)
 	if err != nil || len(pin) != sha256.Size {
