@@ -265,6 +265,16 @@ func (a *transferAccess) preflight(ctx context.Context) (transfer.PreflightRepor
 		report.Source = source
 		report.SourceInspectionDenied = a.files[strategy.SourcePush] != nil
 		report.TargetInspectionDenied = a.files[strategy.TargetPull] != nil
+		// Establish the directory overlap guard before any strategy method can
+		// open a listener or start a native transport. This is especially
+		// important for a local pane and an SSH view that resolve to the same
+		// filesystem, where a later fallback must be rejected before copying
+		// into the source tree.
+		if op.Move || len(source.Items) > 0 && source.Items[0].Mode.IsDir() {
+			if _, guardErr := transfer.SnapshotForOperation(ctx, fileOperation(ctx, op)); guardErr != nil {
+				return transfer.PreflightReport{}, fmt.Errorf("源/目标重叠预检: %w", guardErr)
+			}
+		}
 	}
 	return report, err
 }

@@ -135,10 +135,13 @@ func TestLocalRemotePlanPlacesPoolsBeforeControllerRelay(t *testing.T) {
 		Source: local, Destination: remote,
 		SourcePath: "/source", TargetPath: "/target",
 	}
-	preflight := transfer.PreflightReport{}
+	preflight := transfer.PreflightReport{
+		SourceCapabilities: transfer.EndpointCapabilities{Tools: map[string]bool{"ncat": true}},
+		TargetCapabilities: transfer.EndpointCapabilities{Tools: map[string]bool{"ncat": true}},
+	}
 	attempts, _ := app.transferAttemptsWithSudoProbe(operation, preflight, func(string) error { return nil })
-	if len(attempts) != 6 {
-		t.Fatalf("local↔SSH plan length=%d want=6: %#v", len(attempts), attempts)
+	if len(attempts) != 7 {
+		t.Fatalf("local↔SSH plan length=%d want=7: %#v", len(attempts), attempts)
 	}
 	want := []struct {
 		tier   strategy.Tier
@@ -148,6 +151,7 @@ func TestLocalRemotePlanPlacesPoolsBeforeControllerRelay(t *testing.T) {
 		{strategy.Direct, strategy.Rsync, false},
 		{strategy.Direct, strategy.SCP, false},
 		{strategy.Direct, strategy.EncryptedStream, false},
+		{strategy.Direct, strategy.NcatTar, false},
 		{strategy.SOCKSPool, "", true},
 		{strategy.JumpPool, "", true},
 		{strategy.ControllerRelay, strategy.MemoryStream, false},

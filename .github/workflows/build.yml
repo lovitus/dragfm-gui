@@ -130,6 +130,21 @@ jobs:
         run: python3 build/ci/flyssh-compatibility.py
       - name: Build production frontend
         run: npm --prefix frontend run build
+      - name: Reproduce the missing direct local NcatTar plan on the previous candidate
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=38062a8e7e3d0c449071dd5c5bf3b5b97604e133
+          git fetch --no-tags --depth=1 origin "$previous"
+          fixture="$RUNNER_TEMP/direct-ncat-baseline"
+          mkdir -p "$fixture"
+          git archive "$previous" | tar -x -C "$fixture"
+          git show HEAD:internal/webgui/local_route_transfer_test.go > "$fixture/internal/webgui/local_route_transfer_test.go"
+          code=0
+          (cd "$fixture" && xvfb-run -a go test -mod=vendor -tags=x11,webkit2_41 ./internal/webgui -run '^TestLocalRemotePlanPlacesPoolsBeforeControllerRelay$' -count=1) 2>&1 | tee "$RUNNER_TEMP/direct-ncat-baseline.log" || code=$?
+          test "$code" = 1
+          grep -q 'local↔SSH plan length=6 want=7' "$RUNNER_TEMP/direct-ncat-baseline.log"
       - name: Test all Go packages using the supported X11 build
         shell: bash
         run: |

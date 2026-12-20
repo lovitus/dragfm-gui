@@ -58,6 +58,11 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 					return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, strategy.EncryptedStream)
 				}})
 			}
+			if preflight.SourceCapabilities.Tools["ncat"] && preflight.TargetCapabilities.Tools["ncat"] {
+				attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.NcatTar, Risk: strategy.ListenRisk, Run: func(ctx context.Context) error {
+					return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, strategy.NcatTar)
+				}})
+			}
 			a.appendLocalRouteAttempts(&attempts, operation, false)
 		}
 		if _, _, ok := remoteRemotePair(operation); ok {

@@ -2,6 +2,12 @@
 
 ## 当前候选验证状态（2026-12-20）
 
+候选 `38062a8e7e3d0c449071dd5c5bf3b5b97604e133` 已由 GitHub-hosted workflow `50565594115` 完整验证。八个作业全部成功，包含源码归档、前端与 Go 单元/竞态/vet、三组真实 SSH 分片、macOS arm64 原生窗口验收、候选打包和从发布包解包后的最终原生验收。随后新增了本机↔远端直连的 `tar+ncat` 排序项，当前工作树因此是待验证增量，不能继续把 `38062a8` 的旧收据当作新代码的完整证据。当前分支仍为 `fix/issue-3-acceptance`，PR #4 保持 `open`、`draft`，不合并、不发布。
+
+当前 macOS arm64 单文件已收回到 `dist/candidates/38062a8/dragfm-gui-darwin-arm64`，SHA-256 为 `9d6b8281a6d2214296f2a578289c680c31a6d3034a62fb1aac22a736eec010f7`。候选发布包为 `dist/candidates/38062a8/dragfm-gui-darwin-arm64.tar.gz`，SHA-256 为 `79977fa0dd635d5e2efb8321d939cd46868c5a83949524e4c607c55b81685f5e`。发布包内二进制、构建成品和解包成品逐字节一致，macOS ad-hoc 签名校验通过。证据目录为 `/Volumes/micron512g/tmp-project/codex-artifacts/dragfm-gui/38062a8`。
+
+本批仍有两个必须如实保留的边界。路由到已批准远端高权文件视图时，普通 SSH 账号的原生 rsync/SCP 会安全跳过并回退到加密流，尚未实现真正使用高权账号启动原生 rsync/SCP。Hans 仍只对两个 SSH 端点生效，本机↔远端尚未接入 Hans。远端 SOCKS 池的排序还没有统一改为严格按三次 TCP 中位 RTT优先。
+
 候选 `5e139d59f15edb08c2885e463b2f18bea465cdae` 已推送到 PR #4，GitHub-hosted run `50558641536` 的八个 job 全部成功，包括测试、源码、三组 SSH 分片、macOS arm64 原生验收、打包和从发布包解包后的最终验收。当前不得把该候选与旧候选二进制混用。对应 macOS arm64 单文件已收回到 `dist/candidates/5e139d5/dragfm-gui-darwin-arm64`，SHA-256 为 `f7cb4dbbe6070b10d2ce89d685efb6880f2c67d93ebcb44229a1e049c34f5913`。打包归档 SHA-256 为 `35527441e887d49a2b0e39732777ba4d6beee033fbfd2eab3be670da80b0451a`。解包后的二进制与原始构建产物逐字节一致。收据同时核对了 candidate head、tree、workflow run 和 source provenance。技术验收不等同于用户最终人工验收，PR 继续保持 draft，不合并、不发布。
 
 本地工作树随后加入了一个未提交的安全修复。路由候选已经绑定远端高权文件视图时，普通 SSH 账号的 rsync/SCP 不再被错误执行，程序会继续进入已批准的加密流回退。这避免再次复现“root 文件视图却由普通账号访问”的权限错误。该增量尚未取得 hosted 验证，不能与 `5e139d5` 成品合并宣称通过。
