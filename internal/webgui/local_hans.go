@@ -133,7 +133,7 @@ func (a *App) runLocalHans(ctx context.Context, operation transfer.Operation, pr
 				for _, method := range localRoutedMethods {
 					attempt := strategy.Attempt{Tier: strategy.Hans, RouteName: "server=" + remote.Name(), Direction: direction, Method: method}
 					err := strategy.Observe(ctx, attempt, func(ctx context.Context) error {
-						return a.runLocalRoutedMethod(ctx, operation, remote, direction, proxy, nil, method)
+						return a.runLocalRoutedMethodAt(ctx, operation, remote, direction, proxy, nil, serverTunnelIP, method)
 					})
 					if err == nil {
 						completed = true

@@ -271,6 +271,16 @@ func (a *App) runLocalJumpPool(ctx context.Context, operation transfer.Operation
 }
 
 func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Operation, original *endpoint.Remote, direction strategy.Direction, proxy *connector.SOCKS5, prefix []connector.Hop, method strategy.Method) error {
+	return a.runLocalRoutedMethodAt(ctx, operation, original, direction, proxy, prefix, "", method)
+}
+
+// runLocalRoutedMethodAt is the same controller-side route as
+// runLocalRoutedMethod, with an optional final-hop address override. Hans
+// userspace exposes a layer-3 tunnel address for the remote server. Keeping
+// the override at the route boundary makes it impossible for the subsequent
+// SSH dial to silently fall back to the remote's original, unreachable
+// address while still retaining the configured account and host-key policy.
+func (a *App) runLocalRoutedMethodAt(ctx context.Context, operation transfer.Operation, original *endpoint.Remote, direction strategy.Direction, proxy *connector.SOCKS5, prefix []connector.Hop, finalHost string, method strategy.Method) error {
 	settings := a.settingsFor(ctx)
 	host, ok := settings.document.HostByName(original.Name())
 	if !ok {
@@ -278,6 +288,9 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 	}
 	route, err := a.controllerTransferRoute(ctx, host, proxy, prefix)
 	if err != nil {
+		return err
+	}
+	if err := overrideFinalHopHost(&route, finalHost); err != nil {
 		return err
 	}
 	connected, err := endpoint.DialSSH(ctx, host.Name, host.HostFingerprint, route)
@@ -372,6 +385,29 @@ func (a *App) runLocalRoutedMethod(ctx context.Context, operation transfer.Opera
 	default:
 		return fmt.Errorf("本机↔远端路由不支持方法 %s", method)
 	}
+}
+
+func overrideFinalHopHost(route *connector.Route, finalHost string) error {
+	if strings.TrimSpace(finalHost) == "" {
+		return nil
+	}
+	if route == nil || len(route.Hops) == 0 {
+		return errors.New("本机路由没有最终 SSH hop")
+	}
+	host := strings.TrimSpace(strings.Trim(finalHost, "[]"))
+	if net.ParseIP(host) == nil {
+		return fmt.Errorf("Hans tunnel address is not an IP: %q", finalHost)
+	}
+	// The Hans server is the final configured endpoint. Earlier configured
+	// hops describe how the controller reached that endpoint before Hans was
+	// available. Keeping them would make connector.Dial open the first hop
+	// outside the tunnel, then attempt a nested direct-tcpip chain. Collapse to
+	// the final hop so the selected SOCKS proxy dials the Hans tunnel address
+	// directly while retaining that hop's credentials and host-key pin.
+	final := route.Hops[len(route.Hops)-1]
+	final.Host = host
+	route.Hops = []connector.Hop{final}
+	return nil
 }
 
 // localRoutedOperationWithRemote keeps any separately approved local file

@@ -137,7 +137,18 @@ func StartClient(ctx context.Context, binary []byte, server, socks, passphrase, 
 }
 
 func prepare(binary []byte) (string, string, string, error) {
-	directory, err := os.MkdirTemp("", ".dragfm-hans-")
+	cacheRoot, err := os.UserCacheDir()
+	if err != nil || strings.TrimSpace(cacheRoot) == "" {
+		return "", "", "", errors.New("无法确定本机 Hans 私有缓存目录")
+	}
+	cacheRoot = filepath.Join(cacheRoot, "dragfm-gui", "hans")
+	if err := os.MkdirAll(cacheRoot, 0700); err != nil {
+		return "", "", "", fmt.Errorf("创建本机 Hans 私有缓存目录: %w", err)
+	}
+	if err := os.Chmod(cacheRoot, 0700); err != nil {
+		return "", "", "", fmt.Errorf("限制本机 Hans 私有缓存目录权限: %w", err)
+	}
+	directory, err := os.MkdirTemp(cacheRoot, ".dragfm-hans-")
 	if err != nil {
 		return "", "", "", err
 	}
@@ -214,7 +225,11 @@ func start(ctx context.Context, binaryPath, directory string, args []string, pas
 		message := process.Diagnostics()
 		_ = process.Stop()
 		if message == "" {
-			message = process.err.Error()
+			if process.err != nil {
+				message = process.err.Error()
+			} else {
+				message = "进程启动后立即退出"
+			}
 		}
 		return nil, fmt.Errorf("本机 Hans 启动失败: %s", message)
 	case <-time.After(150 * time.Millisecond):
