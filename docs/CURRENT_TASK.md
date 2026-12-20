@@ -4,7 +4,7 @@
 
 本批把原来只接受两个 SSH 远端端点的 Hans 阶段扩展到本机↔单远端传输。控制机复用官方 Hans v1.7.0 release 的 Linux、macOS arm64 和 macOS amd64 二进制，任务启动时写入 0700 的应用缓存任务目录，通过继承文件描述符传递随机 passphrase，不把凭据写入参数、环境或文件。远端沿用现有 SSH 路由和批准的 root/sudo agent 启动 Hans server，本机只启动 userspace client，在 loopback 暴露 SOCKS5。SOCKS 通过真实 IPv4 CONNECT 检查后，SSH 路由会把最终 hop 收敛到 Hans tunnel IP，重新进入本机↔远端的 rsync、SCP、加密流、tar+ncat 和控制机中转规则，避免探测成功后又拨回原始不可达地址。取消、失败和成功路径都会停止本机 client、远端 server 并清理各自任务范围临时目录，退出未确认时保留源并记录清理风险。
 
-本地定向测试和 vet 已通过，覆盖应用缓存权限、Hans 最终 hop 必须使用 tunnel IP、非 IP tunnel 地址拒绝，以及现有本机路由计划。源码、测试和官方 macOS Hans payload 尚未取得新的 GitHub-hosted workflow、macOS arm64 构建或解包验收证据。不能复用旧候选二进制或收据作为本批证明。下一步是冻结整批、推送一个候选、按现有 PR #4 主链运行 hosted workflow，并检查本机 Hans 失败时仍能回到控制机中转。
+本地定向测试和 vet 已通过，覆盖应用缓存权限、过期目录只按合法标记清理、Hans 最终 hop 必须使用 tunnel IP、非 IP tunnel 地址拒绝，以及现有本机路由计划。候选 `1412943ca2ff0c4005303c813446879e3ec4aaed` 的 hosted run `50598210924` 已完成。旧版 direct-NcatTar 对照通过，SSH core 通过，完整 Go 测试仍有两个既有的 `TestQueuedSFTPTransferCancellationKeepsWorkspaceAndPending` 子用例未到真实 relay 的 READ/WRITE gate，因而 macOS arm64 构建、打包和解包验收按门禁跳过。SSH cancellation、PTY cleanup 和 Hans 集成在同一 run 通过。该失败没有命中本批 Hans 路由或缓存代码，不能把这次 run 当成 macOS 交付证据。随后已补充本机 Hans 过期目录标记清理，形成新候选后需再运行一次完整 hosted workflow。
 
 ## 当前候选：本机↔远端已批准 root SSH 视图接入原生 rsync/SCP
 
