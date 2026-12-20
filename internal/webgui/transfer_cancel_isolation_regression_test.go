@@ -276,21 +276,27 @@ func TestQueuedSFTPTransferCancellationKeepsWorkspaceAndPending(t *testing.T) {
 				// shell and SSH server already use a 45-second lifetime, so the gate
 				// must allow the same route-local cleanup budget instead of turning
 				// slow but valid fallback selection into a false regression.
-				var recent []string
-				for len(recent) < 12 {
+				// Keep a ring of the most recent events. The direct four-method
+				// sequence already consumes twelve running/failed records, so a
+				// fixed first-N dump hides whether the SOCKS, jump, Hans or
+				// controller-relay attempt actually started afterward.
+				recent := make([]string, 0, 64)
+				for {
 					select {
 					case update := <-events:
 						recent = append(recent, fmt.Sprintf("%s/%s/%s", update.State, update.Stage, update.Message))
+						if len(recent) > 64 {
+							recent = recent[len(recent)-64:]
+						}
 					default:
 						if len(recent) == 0 {
 							recent = append(recent, "no queued job update")
 						}
-						break
-					}
-					if len(recent) > 0 && recent[len(recent)-1] == "no queued job update" {
-						break
+						goto drained
+
 					}
 				}
+			drained:
 				t.Fatalf("real queued relay did not reach its payload READ/WRITE gate; recent=%s", strings.Join(recent, " | "))
 			}
 			awaitCommandEvent(t, events, firstID, func(job outputJobWire) bool {
