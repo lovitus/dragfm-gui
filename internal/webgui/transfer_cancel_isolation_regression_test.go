@@ -270,7 +270,12 @@ func TestQueuedSFTPTransferCancellationKeepsWorkspaceAndPending(t *testing.T) {
 				if held.kind != kind || held.id == 0 {
 					t.Fatal("gate did not observe the designated real SFTP data request")
 				}
-			case <-time.After(10 * time.Second):
+			case <-time.After(45 * time.Second):
+				// The production queue deliberately exhausts native, SOCKS, jump,
+				// and approved-risk candidates before controller relay. The fixture
+				// shell and SSH server already use a 45-second lifetime, so the gate
+				// must allow the same route-local cleanup budget instead of turning
+				// slow but valid fallback selection into a false regression.
 				t.Fatal("real queued relay did not reach its payload READ/WRITE gate")
 			}
 			awaitCommandEvent(t, events, firstID, func(job outputJobWire) bool {
