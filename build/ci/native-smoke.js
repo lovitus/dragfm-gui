@@ -34,6 +34,7 @@
   const inputReplies = new Map();
   let inputSequence = 0;
   let challengeFailure = '';
+  const challengeEvents = [];
   let declineLocalSudo = false;
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -249,16 +250,26 @@
     window.runtime.EventsOn('job:update', (event) => { events.push(event); if (events.length > 2000) events.shift(); wake(); });
     window.runtime.EventsOn('challenge', (event) => {
       void (async () => {
+        challengeEvents.push({ kind: event.kind, title: event.title, allowSkip: Boolean(event.allowSkip), secret: Boolean(event.secret) });
         if (event.kind === 'password' && ['目标端提权 · 本机', '目标目录需要管理员权限'].includes(event.title) && event.message.includes(plan.protected)) {
           await click(declineLocalSudo ? (event.allowSkip ? '取消任务' : '取消') : '继续');
+          return;
+        }
+        if (event.kind === 'password' && event.allowSkip &&
+            (event.title.startsWith('目标端提权 · Native SSH') || event.title.startsWith('源端提权 · Native SSH'))) {
+          await click('跳过此类方法');
           return;
         }
         if (event.kind === 'confirm' && event.title.includes('临时传输监听')) {
           await click('继续');
           return;
         }
+        if (event.kind === 'confirm' && event.title.includes('Hans v5 ICMP 隧道')) {
+          await click('继续');
+          return;
+        }
         if (event.kind !== 'confirm-host-key' || !event.message.includes(plan.fingerprint) || plan.phase === 'changed-key') {
-          challengeFailure = 'unexpected SSH authentication challenge';
+          challengeFailure = `unexpected SSH authentication challenge: ${event.kind} · ${event.title}`;
           await api.ResolveChallenge(event.id, false, '', false);
           return;
         }
@@ -607,7 +618,7 @@
     const jobs = await window.go.webgui.App.JobSnapshot();
     const history = (await window.go.webgui.App.Bootstrap()).history;
     assert(events.every((event) => !event.description?.includes(plan.password) && !event.message?.includes(plan.password)), 'vault password leaked in events');
-    window.runtime.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: true, phase: plan.phase, checks, trustedInput: trusted, fileBrowsing, pendingCancellation, terminalRecovery, terminalContainment, historyIDs: history.map((job) => job.id), jobs: jobs.map(({ id, state, bytesDone, method }) => ({ id, state, bytesDone, method })) }));
+    window.runtime.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: true, phase: plan.phase, checks, challengeEvents, trustedInput: trusted, fileBrowsing, pendingCancellation, terminalRecovery, terminalContainment, historyIDs: history.map((job) => job.id), jobs: jobs.map(({ id, state, bytesDone, method }) => ({ id, state, bytesDone, method })) }));
   } catch (error) {
     // This exact stage is past the closed configuration editor and only shows
     // disposable paths. Other failures may expose keys: never capture those.
@@ -618,6 +629,6 @@
     let message = String(error);
     if (plan?.password) message = message.replaceAll(plan.password, '[redacted]');
     message = message.replace(/-----BEGIN [\s\S]*?PRIVATE KEY-----[\s\S]*?-----END [\s\S]*?PRIVATE KEY-----/g, '[private key redacted]');
-    window.runtime?.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: false, phase: plan?.phase, stage, checks, error: message, trustedInput: trusted, fileBrowsing, pendingCancellation, terminalRecovery, terminalContainment, terminalTail: {left: terminalOutput.left?.slice(-3000), right: terminalOutput.right?.slice(-3000)}, leftPath: pathInput('left')?.value, rightPath: pathInput('right')?.value, leftCWD: cwd.left?.path, rightCWD: cwd.right?.path, active: document.querySelector('.file-pane.active')?.dataset.pane, modalCount: document.querySelectorAll('.modal-backdrop').length }));
+    window.runtime?.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: false, phase: plan?.phase, stage, checks, error: message, challengeEvents, trustedInput: trusted, fileBrowsing, pendingCancellation, terminalRecovery, terminalContainment, terminalTail: {left: terminalOutput.left?.slice(-3000), right: terminalOutput.right?.slice(-3000)}, leftPath: pathInput('left')?.value, rightPath: pathInput('right')?.value, leftCWD: cwd.left?.path, rightCWD: cwd.right?.path, active: document.querySelector('.file-pane.active')?.dataset.pane, modalCount: document.querySelectorAll('.modal-backdrop').length }));
   }
 })();

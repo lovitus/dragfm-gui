@@ -1,5 +1,13 @@
 # 当前交付游标
 
+## 当前已验证候选（2026-12-20）
+
+最终批次提交 `3c9b42e595685df8fc1b719586ebcf4b1d894441` 已由 GitHub-hosted workflow `50623388386` 完整通过。source、Go 单元/竞态/vet、SSH core/transports/protected、macOS arm64 原生窗口、候选打包和从归档解包后的独立原生验收全部成功。原生验收中的 challenge 处理保持严格匹配。它接受明确的 Hans v5 风险确认，并对没有配置凭据且 `allowSkip=true` 的远端源/目标提权方法选择“跳过此类方法”，未知 challenge 仍然失败。该修复只影响验收夹具，不改变生产认证、提权或风险语义。
+
+当前 macOS arm64 单文件已收回至 `dist/candidates/3c9b42e/dragfm-gui-darwin-arm64`。SHA-256 为 `63b180664a29c0e61d7effcf39937372b292e00894f48212dd658fb952e34428`。对应候选归档 SHA-256 为 `b6e3ab8a9bb1381cb0e7ae682be24608d2e32a1a4b85619523d9728c20a72bef`。来源和打包收据位于 `/Volumes/micron512g/tmp-project/codex-artifacts/dragfm-gui/issue3-final/`，绑定了 candidate head、workflow run、tree、source archive、原生验收和解包后二进制摘要。PR #4 继续保持 `open`、`draft`，不合并、不发布，也没有构建其他平台或架构。
+
+本结果是 hosted 技术验收，不替代用户在自己 macOS 环境中的人工验收。真实主机配置、复杂网络拓扑、用户终端参数和需求审计中列出的延期边界仍需单独确认。系统级规则和全局审批配置未被修改。
+
 ## 当前未验证增量：本机↔远端 Hans v1.7.0
 
 本批把原来只接受两个 SSH 远端端点的 Hans 阶段扩展到本机↔单远端传输。控制机复用官方 Hans v1.7.0 release 的 Linux、macOS arm64 和 macOS amd64 二进制，任务启动时写入 0700 的应用缓存任务目录，通过继承文件描述符传递随机 passphrase，不把凭据写入参数、环境或文件。远端沿用现有 SSH 路由和批准的 root/sudo agent 启动 Hans server，本机只启动 userspace client，在 loopback 暴露 SOCKS5。SOCKS 通过真实 IPv4 CONNECT 检查后，SSH 路由会把最终 hop 收敛到 Hans tunnel IP，重新进入本机↔远端的 rsync、SCP、加密流、tar+ncat 和控制机中转规则，避免探测成功后又拨回原始不可达地址。取消、失败和成功路径都会停止本机 client、远端 server 并清理各自任务范围临时目录，退出未确认时保留源并记录清理风险。
