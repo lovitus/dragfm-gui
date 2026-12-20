@@ -186,9 +186,18 @@ func TestQueuedSFTPTransferCancellationKeepsWorkspaceAndPending(t *testing.T) {
 					// Approve only their listener risk so each candidate can
 					// perform its normal destination-conflict check and fall
 					// through to the SFTP relay exercised by this cancellation
-					// fixture. All other risk classes remain declined.
+					// fixture. Other optional risk classes, especially Hans,
+					// must be skipped rather than declined. A decline means the
+					// user cancelled the whole task and correctly stops strategy
+					// execution before the controller relay.
 					accepted := challenge.Kind == "confirm" && strings.Contains(challenge.Title+"\n"+challenge.Message, "监听")
-					app.ResolveChallenge(challenge.ID, accepted, "", false)
+					if accepted {
+						app.ResolveChallenge(challenge.ID, true, "", false)
+					} else if challenge.AllowSkip {
+						app.SkipChallenge(challenge.ID)
+					} else {
+						app.ResolveChallenge(challenge.ID, false, "", false)
+					}
 				}
 			}
 			app.mu.Unlock()
