@@ -76,9 +76,10 @@ export default function ConnectionsPanel({ dirty, revision, onChanged }: { dirty
     const result = results[kind + ':' + row.id]
     const testing = result?.state === 'pending' || result?.state === 'running'
     return <article className="connection-row" aria-label={row.name} key={row.id}>
-      <div className="connection-identity"><strong>{row.name}</strong><span>{row.disabled ? '已停用' : kind === 'ssh' ? row.relayReady ? '已有成功记录，可在需要时优先复用' : 'SSH 会话，可在需要时作为候选路由' : row.lastSuccess ? `上次成功传输 · ${row.lastRTT} ms（当时发起端）` : '尚无成功传输记录'}</span></div>
+      <div className="connection-identity"><strong>{row.name}</strong><span>{row.disabled ? '已停用' : kind === 'ssh' ? !row.relayAllowed ? '仅端点，不作跳板' : row.relayReady ? '已有登录或成功中转记录' : '首次作跳板前，请先验证登录' : row.lastSuccess ? `上次成功传输 · ${row.lastRTT} ms（当时发起端）` : '尚无成功传输记录'}</span></div>
       <div className="connection-actions">
         <label><input type="checkbox" checked={!row.disabled} disabled={dirty || busy} onChange={(event) => void policy(kind, row, !event.target.checked, row.relayAllowed)} />启用</label>
+        {kind === 'ssh' && <label><input type="checkbox" checked={row.relayAllowed} disabled={dirty || busy || row.disabled} onChange={(event) => void policy(kind, row, row.disabled, event.target.checked)} />允许作跳板</label>}
         <button type="button" className="secondary-button" disabled={dirty || busy || row.disabled || testing || (kind === 'socks' && !target)} onClick={() => void test(kind, row)}>{testing ? result.state === 'pending' ? '已排队' : '测试中' : kind === 'ssh' ? '仅测试此会话' : '经此代理测试'}</button>
         {testing && <button type="button" className="secondary-button" onClick={() => void action(() => api.cancelJob(result.id))}>取消测试</button>}
       </div>
@@ -96,7 +97,7 @@ export default function ConnectionsPanel({ dirty, revision, onChanged }: { dirty
     <label className="socks-test-target">所选代理的测试目标<select aria-label="SOCKS 测试 SSH 目标" value={target} onChange={(event) => setTarget(event.target.value)}><option value="">先选一个 SSH 会话</option>{overview?.hosts.filter((host) => !host.disabled).map((host) => <option key={host.id} value={host.id}>{host.name}</option>)}</select></label>
     {overview && (overview.socks.length ? renderRows('socks', overview.socks) : <p>在 Markdown 的 #socks池 中添加代理。</p>)}
     <h3>记住的跳板路线</h3>
-    <p className="connection-notice">SSH 主机和跳板共用同一批会话。程序只把成功过的会话与已验证的路线记入缓存，需要跳板时先复用缓存，失效后才按延迟重新探测其他已保存会话。这里的刷新不会主动连接网络，策略变化只影响新任务，已入队任务沿用自己的配置快照。</p>
+    <p className="connection-notice">记录来自曾成功的连接或传输，供需要跳板时优先尝试，不证明两远端当前互通；失效才探测其他已登录会话。设为“仅端点”的主机不会作跳板。策略变更仅用于新任务，已入队任务沿用其配置快照。</p>
     {overview?.relays.length ? overview.relays.map((relay) => <article className="connection-row" key={`${relay.endpointAID}:${relay.endpointBID}`}><div className="connection-identity"><strong>{relay.endpointA} ↔ {relay.endpointB}</strong><span>通过 {relay.relay} · {relay.lastSuccess ? new Date(relay.lastSuccess).toLocaleString() : '时间未记录'}</span></div><button type="button" className="secondary-button" disabled={dirty || busy} onClick={() => void action(async () => { await api.clearRelayCache(relay.endpointAID, relay.endpointBID, overview.revision); await onChanged(); await refresh() })}>忘记此路线</button></article>) : <p>尚无跳板路线记录；登录测试不等于传输成功。</p>}
   </section>
 }

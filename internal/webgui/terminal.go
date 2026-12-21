@@ -122,22 +122,6 @@ func (a *App) TerminalChangeDirectory(sessionID, directory string) error {
 	if !session.busy.CompareAndSwap(false, true) {
 		return errors.New("终端正在编辑输入或执行命令；未向程序注入 cd，请先返回 Shell 提示符")
 	}
-	if navigator, ok := session.pty.(endpoint.PTYDirectoryNavigator); ok {
-		if navErr := navigator.NavigateDirectory(session.ctx, abs); navErr == nil {
-			// A bare newline asks the already-idle line editor to redraw its
-			// prompt. The startup hook consumes the control file before that
-			// prompt and changes the parent shell directory. No cd command is
-			// typed into the PTY, so the path never enters scrollback.
-			_, err = io.WriteString(session.pty.Input(), "\n")
-			if err != nil {
-				session.busy.Store(false)
-			}
-			return err
-		} else if !errors.Is(navErr, endpoint.ErrPTYNavigationUnsupported) {
-			session.busy.Store(false)
-			return navErr
-		}
-	}
 	_, err = io.WriteString(session.pty.Input(), terminalCDForEndpoint(session.endpoint, abs))
 	return err
 }

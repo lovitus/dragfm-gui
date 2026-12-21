@@ -48,24 +48,10 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 		}
 		if remote, direction, ok := localRemotePair(operation); ok {
 			attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.Rsync, Run: func(ctx context.Context) error {
-				return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, strategy.Rsync)
+				return runRsync(ctx, remote, operation)
 			}})
 			attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.SCP, Run: func(ctx context.Context) error {
-				return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, strategy.SCP)
-			}})
-			if localDirectEncryptedStreamSafe(preflight.Source) {
-				attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.EncryptedStream, Run: func(ctx context.Context) error {
-					return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, strategy.EncryptedStream)
-				}})
-			}
-			if preflight.SourceCapabilities.Tools["ncat"] && preflight.TargetCapabilities.Tools["ncat"] {
-				attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: strategy.NcatTar, Risk: strategy.ListenRisk, Run: func(ctx context.Context) error {
-					return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, strategy.NcatTar)
-				}})
-			}
-			a.appendLocalRouteAttempts(&attempts, operation, false)
-			attempts = append(attempts, strategy.Attempt{Tier: strategy.Hans, Group: true, Direction: direction, Risk: strategy.HansRisk, Run: func(ctx context.Context) error {
-				return a.runLocalHans(ctx, operation, preflight)
+				return runFlySSHSCP(ctx, remote, operation)
 			}})
 		}
 		if _, _, ok := remoteRemotePair(operation); ok {
@@ -121,24 +107,6 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 	if !requiresSudo {
 		return attempts, a.transferApproval("", nil, operation, remoteSudo)
 	}
-	// A protected local destination can still use the direct route. Keep the
-	// native methods ahead of SOCKS/jump/controller relay so an approved root
-	// SSH view on the remote side gets the same rsync/SCP opportunity as an
-	// ordinary local destination.
-	if remote, direction, ok := localRemotePair(operation); ok {
-		for _, method := range []strategy.Method{strategy.Rsync, strategy.SCP} {
-			method := method
-			attempts = append(attempts, strategy.Attempt{Tier: strategy.Direct, Direction: direction, Method: method, Risk: strategy.SudoRisk, Run: func(ctx context.Context) error {
-				return a.runLocalRoutedMethod(ctx, operation, remote, direction, nil, nil, method)
-			}})
-		}
-	}
-	a.appendLocalRouteAttempts(&attempts, operation, true)
-	if _, direction, ok := localRemotePair(operation); ok {
-		attempts = append(attempts, strategy.Attempt{Tier: strategy.Hans, Group: true, Direction: direction, Risk: strategy.HansRisk, Run: func(ctx context.Context) error {
-			return a.runLocalHans(ctx, operation, preflight)
-		}})
-	}
 	var elevated *endpoint.SudoLocal
 	attempts = append(attempts, strategy.Attempt{Tier: strategy.ControllerRelay, Direction: strategy.TargetPull, Elevated: true, Method: strategy.MemoryStream, Risk: strategy.SudoRisk, Run: func(ctx context.Context) error {
 		if access := accessFor(ctx); access != nil {
@@ -153,15 +121,6 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 		return err
 	}})
 	return attempts, a.transferApproval(protectedDirectory, func(candidate *endpoint.SudoLocal) { elevated = candidate }, operation, remoteSudo)
-}
-
-func localDirectEncryptedStreamSafe(source transfer.Manifest) bool {
-	for _, item := range source.Items {
-		if strings.ContainsAny(item.Relative, "\r\n") {
-			return false
-		}
-	}
-	return true
 }
 
 func directRemotePlan(preflight transfer.PreflightReport, privateHosts bool) []strategy.Attempt {
@@ -394,7 +353,16 @@ func (a *App) runSOCKSPool(ctx context.Context, operation transfer.Operation, pr
 			candidates = append(candidates, probe)
 		}
 	}
-	sortProbedSOCKS(candidates)
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].config.LastSuccess.IsZero() != candidates[j].config.LastSuccess.IsZero() {
+			return !candidates[i].config.LastSuccess.IsZero()
+		}
+		left, right := bestRTT(candidates[i]), bestRTT(candidates[j])
+		if left != right {
+			return left < right
+		}
+		return candidates[i].config.LastSuccess.After(candidates[j].config.LastSuccess)
+	})
 	for _, candidate := range candidates {
 		for _, elevated := range []bool{false, true} {
 			for _, direction := range []strategy.Direction{strategy.SourcePush, strategy.TargetPull} {
@@ -428,23 +396,6 @@ func (a *App) runSOCKSPool(ctx context.Context, operation transfer.Operation, pr
 		return errors.New("没有可从实际发起端访问的 SOCKS")
 	}
 	return errors.Join(failures...)
-}
-
-// sortProbedSOCKS keeps the pool order faithful to the current connectivity
-// measurement. LastSuccess is a useful diagnostic and persistence signal, but
-// it must not move a slower proxy ahead of a faster one after the required
-// three-sample TCP probe. It is only a deterministic tie-breaker.
-func sortProbedSOCKS(candidates []probedSOCKS) {
-	sort.SliceStable(candidates, func(i, j int) bool {
-		left, right := bestRTT(candidates[i]), bestRTT(candidates[j])
-		if left != right {
-			return left < right
-		}
-		if candidates[i].config.LastSuccess.IsZero() != candidates[j].config.LastSuccess.IsZero() {
-			return !candidates[i].config.LastSuccess.IsZero()
-		}
-		return candidates[i].config.LastSuccess.After(candidates[j].config.LastSuccess)
-	})
 }
 
 type probedRelay struct {
@@ -1035,14 +986,6 @@ func (a *App) transferApproval(protectedDirectory string, setSudo func(*endpoint
 		if err := candidate.Check(ctx); err != nil {
 			return fmt.Errorf("sudo 验证失败，源文件未修改: %w", err)
 		}
-		// When the job owns a transferAccess, the approved endpoint must be
-		// installed into that job before the controller relay runs. Keeping it
-		// only in the local closure below leaves relay on the ordinary Local
-		// endpoint and reproduces permission denied on protected destinations.
-		if access := accessFor(ctx); access != nil {
-			access.files[strategy.TargetPull] = candidate
-			access.approved[strategy.TargetPull] = true
-		}
 		if setSudo != nil {
 			setSudo(candidate)
 		}
@@ -1094,15 +1037,9 @@ func (a *App) saveSudoPassword(ctx context.Context, name, password string) error
 // browsing, capability probes, SOCKS sorting, or relay discovery. If root SSH
 // is unavailable, the same attempt falls back to the scoped sudo helper.
 func (a *App) startTransferAgent(ctx context.Context, remote *endpoint.Remote, architecture string, elevated bool, sudoPassword string) (*remoteagent.Session, func() error, error) {
-	return a.startTransferAgentForSide(ctx, remote, architecture, elevated, sudoPassword, "")
-}
-
-func (a *App) startTransferAgentForSide(ctx context.Context, remote *endpoint.Remote, architecture string, elevated bool, sudoPassword string, explicitSide strategy.Direction) (*remoteagent.Session, func() error, error) {
 	if access := accessFor(ctx); access != nil && elevated {
 		side := strategy.SourcePush
-		if explicitSide != "" {
-			side = explicitSide
-		} else if remote == access.original.Destination {
+		if remote == access.original.Destination {
 			side = strategy.TargetPull
 		}
 		if err := strategy.Authorize(ctx, strategy.Attempt{Direction: side, Elevated: true}, sideRisk(side)); err != nil {
@@ -1136,11 +1073,7 @@ func (a *App) startTransferAgentForSide(ctx context.Context, remote *endpoint.Re
 	var rootErr error
 	host, configured := a.settingsFor(ctx).document.HostByName(remote.Name())
 	if configured && (host.RootUser != "" || len(host.RootKeyIDs) > 0) {
-		route := remote.Route()
-		var err error
-		if len(route.Hops) == 0 {
-			route, err = a.routeForHostContext(ctx, host)
-		}
+		route, err := a.routeForHostContext(ctx, host)
 		if err == nil {
 			route, err = a.rootRouteForHost(ctx, route, host)
 		}
@@ -1498,7 +1431,7 @@ func randomTransferToken(size int) string {
 }
 
 func runRsync(ctx context.Context, remote *endpoint.Remote, operation transfer.Operation) error {
-	operation = fileOperationKeepingRemote(ctx, operation, remote)
+	operation = fileOperation(ctx, operation)
 	if _, err := operation.Destination.Stat(ctx, operation.TargetPath); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return errors.New("目标已存在，rsync 原子根路径跳过并改用流式合并")
 	}
@@ -1513,10 +1446,7 @@ func runRsync(ctx context.Context, remote *endpoint.Remote, operation transfer.O
 	}
 	owned, err := remote.Fork(ctx)
 	if err != nil {
-		// The reconnect is a route-local failure. Keep the admitted source
-		// baseline and let the SOCKS/jump/controller fallback select another
-		// route while the task context is still live.
-		return retryableLocalRouteFailure(ctx, err)
+		return err
 	}
 	defer owned.Close()
 	sourcePath := operation.SourcePath
@@ -1534,7 +1464,7 @@ func runRsync(ctx context.Context, remote *endpoint.Remote, operation transfer.O
 
 func finishAcceleratedMove(ctx context.Context, operation transfer.Operation, before transfer.Manifest, method string) error {
 	if access := accessFor(ctx); access != nil {
-		return access.finishTransferOperation(ctx, operation, before, needsElevation(ctx, strategy.TargetPull, false))
+		return access.finishTransfer(ctx, before, needsElevation(ctx, strategy.TargetPull, false))
 	}
 	if !operation.Move {
 		return nil
@@ -1598,7 +1528,7 @@ func localDestinationRequiresSudo(ctx context.Context, operation transfer.Operat
 }
 
 func localDestinationRequiresSudoWithProbe(ctx context.Context, operation transfer.Operation, probe func(string) error) (bool, string) {
-	if !isLocalEndpoint(operation.Destination) {
+	if _, ok := operation.Destination.(*endpoint.Local); !ok {
 		return false, ""
 	}
 	directory := operation.Destination.Dir(operation.TargetPath)
@@ -1627,30 +1557,21 @@ func probeDirectoryWritable(directory string) error {
 }
 
 func localRemotePair(operation transfer.Operation) (*endpoint.Remote, strategy.Direction, bool) {
-	if isLocalEndpoint(operation.Source) {
+	if _, ok := operation.Source.(*endpoint.Local); ok {
 		if remote, ok := operation.Destination.(*endpoint.Remote); ok {
 			return remote, strategy.SourcePush, true
 		}
 	}
 	if remote, ok := operation.Source.(*endpoint.Remote); ok {
-		if isLocalEndpoint(operation.Destination) {
+		if _, ok := operation.Destination.(*endpoint.Local); ok {
 			return remote, strategy.TargetPull, true
 		}
 	}
 	return nil, "", false
 }
 
-func isLocalEndpoint(value endpoint.Endpoint) bool {
-	switch value.(type) {
-	case *endpoint.Local, *endpoint.SudoLocal:
-		return true
-	default:
-		return false
-	}
-}
-
 func runFlySSHSCP(ctx context.Context, remote *endpoint.Remote, operation transfer.Operation) error {
-	operation = fileOperationKeepingRemote(ctx, operation, remote)
+	operation = fileOperation(ctx, operation)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1680,7 +1601,7 @@ func runFlySSHSCP(ctx context.Context, remote *endpoint.Remote, operation transf
 	spec := &flytransfer.Spec{Mode: flytransfer.ModeSCP, Direction: direction, Flags: flags, Sources: []string{operation.SourcePath}, Target: partial}
 	owned, err := remote.Fork(ctx)
 	if err != nil {
-		return retryableLocalRouteFailure(ctx, err)
+		return err
 	}
 	defer owned.Close()
 	code, err := flytransfer.RunContext(ctx, owned.SSHClient(), spec)

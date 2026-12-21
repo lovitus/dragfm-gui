@@ -96,11 +96,7 @@ function VirtualFileList({ pane, entries, selected, dropTarget, showEmpty, onSel
     return { start, end }
   }, [entries.length, height, scrollTop])
   return (
-    <div className="file-viewport" ref={viewport} tabIndex={0} onFocus={onFocus} onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)} data-drop-root data-pane={pane} onPointerDown={(event) => {
-      if (event.button !== 0 || (event.target as Element).closest('.file-row')) return
-      event.currentTarget.focus({ preventScroll: true })
-      onSelect()
-    }}>
+    <div className="file-viewport" ref={viewport} tabIndex={0} onFocus={onFocus} onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)} data-drop-root data-pane={pane} onPointerDown={(event) => { if (event.target === event.currentTarget || (event.target as HTMLElement).classList.contains('file-spacer')) onSelect() }}>
       <div className="file-spacer" style={{ height: entries.length * ROW_HEIGHT }}>
         {entries.slice(range.start, range.end).map((entry, offset) => {
           const index = range.start + offset

@@ -382,8 +382,6 @@ def main():
                         }, [control])
                     subprocess.run(['git', 'apply', '--unidiff-zero', '--reverse', str(patch)], cwd=checkout,
                                    check=True, capture_output=True, timeout=10)
-                    subprocess.run(['git', 'restore', '--source=HEAD', '--', 'internal/endpoint/ssh.go'],
-                                   cwd=checkout, check=True, capture_output=True, timeout=10)
                     subprocess.run(['git', 'diff', '--exit-code'], cwd=checkout,
                                    check=True, capture_output=True, timeout=10)
                     report['success'] = True

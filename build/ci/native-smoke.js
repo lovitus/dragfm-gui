@@ -34,7 +34,6 @@
   const inputReplies = new Map();
   let inputSequence = 0;
   let challengeFailure = '';
-  const challengeEvents = [];
   let declineLocalSudo = false;
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -250,26 +249,12 @@
     window.runtime.EventsOn('job:update', (event) => { events.push(event); if (events.length > 2000) events.shift(); wake(); });
     window.runtime.EventsOn('challenge', (event) => {
       void (async () => {
-        challengeEvents.push({ kind: event.kind, title: event.title, allowSkip: Boolean(event.allowSkip), secret: Boolean(event.secret) });
         if (event.kind === 'password' && ['目标端提权 · 本机', '目标目录需要管理员权限'].includes(event.title) && event.message.includes(plan.protected)) {
           await click(declineLocalSudo ? (event.allowSkip ? '取消任务' : '取消') : '继续');
           return;
         }
-        if (event.kind === 'password' && event.allowSkip &&
-            (event.title.startsWith('目标端提权 · Native SSH') || event.title.startsWith('源端提权 · Native SSH'))) {
-          await click('跳过此类方法');
-          return;
-        }
-        if (event.kind === 'confirm' && event.title.includes('临时传输监听')) {
-          await click('继续');
-          return;
-        }
-        if (event.kind === 'confirm' && event.title.includes('Hans v5 ICMP 隧道')) {
-          await click('继续');
-          return;
-        }
         if (event.kind !== 'confirm-host-key' || !event.message.includes(plan.fingerprint) || plan.phase === 'changed-key') {
-          challengeFailure = `unexpected SSH authentication challenge: ${event.kind} · ${event.title}`;
+          challengeFailure = 'unexpected SSH authentication challenge';
           await api.ResolveChallenge(event.id, false, '', false);
           return;
         }
@@ -317,16 +302,6 @@
       await click('隐藏密码');
       await wait('password re-masked', () => !document.querySelector('.cm-content').textContent.includes('fixture-secret'));
       assert(document.querySelectorAll('.cm-lineNumbers .cm-gutterElement').length > 2, 'physical line numbers missing');
-      const configDialog = document.querySelector('.modal');
-      await nativeClick(configDialog.querySelector('.modal-header button'));
-      await wait('dirty editor close guard', () => button('继续编辑', configDialog));
-      await click('重新载入已保存配置', configDialog);
-      await wait('single reload decision', () => button('保留草稿', configDialog));
-      assert(configDialog.querySelectorAll('.config-discard').length === 1 && !button('丢弃草稿并关闭', configDialog), 'stale close confirmation remained active');
-      await click('保留草稿', configDialog);
-      await click('取消', configDialog.querySelector('.modal-footer'));
-      await click('继续编辑', configDialog);
-      await wait('draft retained and refocused', () => !configDialog.querySelector('.config-discard') && configDialog.querySelector('.cm-content:focus')?.textContent.includes('Native SSH'));
       await click('验证并保存');
       await wait('configuration saved', () => !document.querySelector('.config-markdown-layout'));
       const config = await api.GetConfigTexts();
@@ -341,10 +316,15 @@
       await click('仅测试此会话', connectionRow);
       await wait('selected SSH login shown in configuration', () => connectionRow.querySelector('.connection-result.succeeded'));
       assert(connectionRow.querySelector('.connection-result').textContent.includes('不是 TCP RTT'), 'connection test is presented as remote transfer or latency evidence');
-      assert(!connectionRow.textContent.includes('仅端点，不作跳板') && !connectionRow.textContent.includes('允许作跳板'), 'SSH hosts and jump sessions were presented as separate concepts');
-      checks.push('production configuration controls → selected real SSH login → cached SSH sessions share one route pool; DOM input, not OS-input proof');
-      await click('取消', document.querySelector('.modal-footer'));
-      await wait('connection configuration closed', () => !document.querySelector('.config-markdown-layout'));
+      const allowRelay = [...connectionRow.querySelectorAll('label')].find((item) => item.textContent.includes('允许作跳板')).querySelector('input');
+      allowRelay.click();
+      await wait('endpoint-only policy saved and visible', () => !allowRelay.checked && !allowRelay.disabled && connectionRow.textContent.includes('仅端点，不作跳板'));
+      assert((await api.GetConfigTexts()).markdown.includes('###允许跳板\nfalse'), 'relay opt-out did not reach persistent Markdown');
+      await click('文本配置');
+      await wait('policy change appears in physical-line editor', () => document.querySelector('.cm-content').textContent.includes('允许跳板'));
+      await click('验证并保存');
+      await wait('policy draft can save without stale revision', () => !document.querySelector('.config-markdown-layout'));
+      checks.push('production configuration controls → selected real SSH login → relay opt-out → Markdown resave; DOM input, not OS-input proof');
       const previous = cwd.right.session;
       input(pane('right').querySelector('select'), 'Native SSH');
       await wait('SSH endpoint selected', () => pane('right').querySelector('select').value === 'Native SSH');
@@ -368,10 +348,10 @@
       await nativeClick(pane('left').querySelector('.xterm-screen'));
       await nativeText('native_profile_probe');
       await nativeKeys('enter');
-      await wait('actual login profile function and variable', () => terminalOutput.left.includes(`\r\nPROFILE=${plan.profileCheck}\r\n`));
+      await wait('actual zsh profile function and variable', () => terminalOutput.left.includes('\r\nPROFILE=profile-loaded\r\n'));
       const lastRenderedLine = (which) => [...pane(which).querySelectorAll('.xterm-rows > div')].map((item) => item.textContent.replaceAll('\u00a0', ' ').trimEnd()).filter(Boolean).at(-1);
       await wait('rendered complete zsh prompt', () => lastRenderedLine('left') === 'NATIVE>');
-      checks.push('OS terminal input executes the configured login profile function; complete rendered prompt');
+      checks.push('OS terminal input executes actual zprofile variable/zshrc function; complete rendered prompt');
       const recoveryStart = terminalOutput.left.length;
       const recoverySequence = cwd.left.sequence;
       // Leave a real readline/ZLE edit pending. File navigation must not
@@ -499,7 +479,7 @@
       await nativeClick(removeRow);
       await wait('delete row selected', () => removeRow.classList.contains('selected'));
       await nativeKeys('d');
-      await wait('delete confirmation', () => document.querySelector('.delete-confirm') && document.querySelector('.danger-button:enabled'));
+      await wait('delete confirmation', () => document.querySelector('.delete-confirm'));
       await nativeClick(document.querySelector('.danger-button'));
       await wait('deleted file disappears', () => !row('left', 'delete.txt'));
       checks.push('native d hotkey, confirmation, deletion and refresh');
@@ -618,7 +598,7 @@
     const jobs = await window.go.webgui.App.JobSnapshot();
     const history = (await window.go.webgui.App.Bootstrap()).history;
     assert(events.every((event) => !event.description?.includes(plan.password) && !event.message?.includes(plan.password)), 'vault password leaked in events');
-    window.runtime.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: true, phase: plan.phase, checks, challengeEvents, trustedInput: trusted, fileBrowsing, pendingCancellation, terminalRecovery, terminalContainment, historyIDs: history.map((job) => job.id), jobs: jobs.map(({ id, state, bytesDone, method }) => ({ id, state, bytesDone, method })) }));
+    window.runtime.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: true, phase: plan.phase, checks, trustedInput: trusted, fileBrowsing, pendingCancellation, terminalRecovery, terminalContainment, historyIDs: history.map((job) => job.id), jobs: jobs.map(({ id, state, bytesDone, method }) => ({ id, state, bytesDone, method })) }));
   } catch (error) {
     // This exact stage is past the closed configuration editor and only shows
     // disposable paths. Other failures may expose keys: never capture those.
@@ -629,6 +609,6 @@
     let message = String(error);
     if (plan?.password) message = message.replaceAll(plan.password, '[redacted]');
     message = message.replace(/-----BEGIN [\s\S]*?PRIVATE KEY-----[\s\S]*?-----END [\s\S]*?PRIVATE KEY-----/g, '[private key redacted]');
-    window.runtime?.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: false, phase: plan?.phase, stage, checks, error: message, challengeEvents, trustedInput: trusted, fileBrowsing, pendingCancellation, terminalRecovery, terminalContainment, terminalTail: {left: terminalOutput.left?.slice(-3000), right: terminalOutput.right?.slice(-3000)}, leftPath: pathInput('left')?.value, rightPath: pathInput('right')?.value, leftCWD: cwd.left?.path, rightCWD: cwd.right?.path, active: document.querySelector('.file-pane.active')?.dataset.pane, modalCount: document.querySelectorAll('.modal-backdrop').length }));
+    window.runtime?.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: false, phase: plan?.phase, stage, checks, error: message, trustedInput: trusted, fileBrowsing, pendingCancellation, terminalRecovery, terminalContainment, terminalTail: {left: terminalOutput.left?.slice(-3000), right: terminalOutput.right?.slice(-3000)}, leftPath: pathInput('left')?.value, rightPath: pathInput('right')?.value, leftCWD: cwd.left?.path, rightCWD: cwd.right?.path, active: document.querySelector('.file-pane.active')?.dataset.pane, modalCount: document.querySelectorAll('.modal-backdrop').length }));
   }
 })();

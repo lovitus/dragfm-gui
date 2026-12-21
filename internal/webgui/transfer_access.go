@@ -14,7 +14,6 @@ import (
 )
 
 type transferAccessKey struct{}
-type preserveNativeRemoteKey struct{}
 
 // One queue job owns its two permission decisions, two file views and one
 // source baseline. Direction changes never swap those endpoint identities.
@@ -66,53 +65,6 @@ func fileOperation(ctx context.Context, operation transfer.Operation) transfer.O
 	return operation
 }
 
-// fileOperationKeepingRemote applies the queue job's approved local file
-// view without replacing a task-local SSH connection opened through a
-// fallback SOCKS or relay route. fileOperation intentionally restores both
-// original endpoints for ordinary attempts; routed local↔SSH attempts must
-// keep the newly dialled remote on the side carrying the file data.
-func fileOperationKeepingRemote(ctx context.Context, operation transfer.Operation, remote *endpoint.Remote) transfer.Operation {
-	access := accessFor(ctx)
-	if access == nil || remote == nil {
-		return operation
-	}
-	// Native elevated local↔remote methods have already replaced the remote
-	// endpoint with an explicitly authenticated root SSH session. Do not map it
-	// back to the task's ordinary browsing view by matching the display name.
-	if preserve, _ := ctx.Value(preserveNativeRemoteKey{}).(bool); preserve {
-		operation.Baseline = access.baseline
-		operation.PreserveOwner = access.files[strategy.TargetPull] != nil
-		return operation
-	}
-	// A routed high-privilege file channel is already the task-approved view
-	// for that side. Keep it intact while the transport method is selected.
-	if (access.files[strategy.SourcePush] != nil && operation.Source == access.files[strategy.SourcePush]) ||
-		(access.files[strategy.TargetPull] != nil && operation.Destination == access.files[strategy.TargetPull]) {
-		operation.Baseline = access.baseline
-		operation.PreserveOwner = access.files[strategy.TargetPull] != nil
-		return operation
-	}
-	if source, ok := operation.Source.(*endpoint.Remote); ok && (source == remote || source.Name() == remote.Name()) {
-		operation.Destination = access.endpoint(strategy.TargetPull)
-	} else if destination, ok := operation.Destination.(*endpoint.Remote); ok && (destination == remote || destination.Name() == remote.Name()) {
-		operation.Source = access.endpoint(strategy.SourcePush)
-	} else {
-		// The caller did not bind this operation to the routed connection. Keep
-		// the conservative ordinary behavior rather than mixing file views.
-		return fileOperation(ctx, operation)
-	}
-	operation.Baseline = access.baseline
-	operation.PreserveOwner = access.files[strategy.TargetPull] != nil
-	return operation
-}
-
-func transferAccessOperation(ctx context.Context, operation transfer.Operation) transfer.Operation {
-	if remote, _, ok := localRemotePair(operation); ok {
-		return fileOperationKeepingRemote(ctx, operation, remote)
-	}
-	return fileOperation(ctx, operation)
-}
-
 func sideRisk(side strategy.Direction) strategy.Risk {
 	if side == strategy.SourcePush {
 		return strategy.SourceSudoRisk
@@ -132,9 +84,6 @@ func (a *transferAccess) approve(ctx context.Context, risk strategy.Risk, attemp
 	}
 	if risk != strategy.SourceSudoRisk && risk != strategy.TargetSudoRisk && risk != strategy.SudoRisk {
 		return a.app.transferApproval("", nil, a.original, a.passwords)(ctx, risk, attempt)
-	}
-	if risk == strategy.SudoRisk && a.files[strategy.TargetPull] != nil {
-		return nil
 	}
 	if a.approved[side] {
 		return nil
@@ -274,16 +223,6 @@ func (a *transferAccess) preflight(ctx context.Context) (transfer.PreflightRepor
 		report.Source = source
 		report.SourceInspectionDenied = a.files[strategy.SourcePush] != nil
 		report.TargetInspectionDenied = a.files[strategy.TargetPull] != nil
-		// Establish the directory overlap guard before any strategy method can
-		// open a listener or start a native transport. This is especially
-		// important for a local pane and an SSH view that resolve to the same
-		// filesystem, where a later fallback must be rejected before copying
-		// into the source tree.
-		if op.Move || len(source.Items) > 0 && source.Items[0].Mode.IsDir() {
-			if _, guardErr := transfer.SnapshotForOperation(ctx, fileOperation(ctx, op)); guardErr != nil {
-				return transfer.PreflightReport{}, fmt.Errorf("源/目标重叠预检: %w", guardErr)
-			}
-		}
 	}
 	return report, err
 }
@@ -319,13 +258,8 @@ func (a *transferAccess) relay(ctx context.Context) error {
 }
 
 func (a *transferAccess) finishMove(ctx context.Context, before transfer.Manifest) error {
-	return a.finishMoveOperation(ctx, fileOperation(ctx, a.original), before)
-}
-
-func (a *transferAccess) finishMoveOperation(ctx context.Context, operation transfer.Operation, before transfer.Manifest) error {
 	for attempt := 0; attempt < 3; attempt++ {
-		operation = transferAccessOperation(ctx, operation)
-		err := transfer.FinishMove(ctx, operation, before)
+		err := transfer.FinishMove(ctx, fileOperation(ctx, a.original), before)
 		if err == nil {
 			return nil
 		}
@@ -348,21 +282,17 @@ func (a *transferAccess) finishMoveOperation(ctx context.Context, operation tran
 }
 
 func (a *transferAccess) finishTransfer(ctx context.Context, before transfer.Manifest, elevatedTarget bool) error {
-	return a.finishTransferOperation(ctx, a.original, before, elevatedTarget)
-}
-
-func (a *transferAccess) finishTransferOperation(ctx context.Context, operation transfer.Operation, before transfer.Manifest, elevatedTarget bool) error {
 	if elevatedTarget && a.files[strategy.TargetPull] == nil {
 		if err := a.elevate(ctx, strategy.TargetPull); err != nil {
 			return transfer.PreserveSource(err)
 		}
 	}
-	op := transferAccessOperation(ctx, operation)
+	op := fileOperation(ctx, a.original)
 	if err := transfer.RestoreOwnership(ctx, op, before); err != nil {
 		return transfer.PreserveSource(fmt.Errorf("数据已复制，但目标所有权恢复失败，源文件已保留: %w", err))
 	}
 	if op.Move {
-		return a.finishMoveOperation(ctx, op, before)
+		return a.finishMove(ctx, before)
 	}
 	return nil
 }

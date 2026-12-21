@@ -266,33 +266,20 @@ func (a *App) QueueTransfer(request TransferRequest) (string, error) {
 	}}, source, destination)
 }
 
-func (a *App) QueueDelete(paneID PaneID, target string, recursive bool, expectedConnection uint64, version string) (string, error) {
+func (a *App) QueueDelete(paneID PaneID, target string, recursive bool, expectedConnection uint64) (string, error) {
 	pane, err := a.paneForConnection(paneID, expectedConnection)
 	if err != nil {
 		return "", err
 	}
-	if err := deletePath(pane.endpoint, target); err != nil {
+	target, err = pane.endpoint.Abs(context.Background(), target)
+	if err != nil {
 		return "", err
 	}
-	if version == "" {
-		return "", errors.New("请重新确认删除目标")
+	if target == pane.endpoint.Dir(target) {
+		return "", errors.New("拒绝删除文件系统根目录")
 	}
 	return a.submitFor(pane.generation, jobs.Job{Description: "删除 · " + pane.name + ":" + target, Run: func(ctx context.Context, emit func(jobs.Update)) error {
-		return withFileEndpoint(ctx, pane.endpoint, func(view endpoint.Endpoint) error {
-			emit(jobs.Update{Stage: "verify", Message: "正在核对删除目标"})
-			item, current, err := deletionVersion(ctx, view, target, expectedConnection)
-			if err != nil {
-				return fmt.Errorf("无法核对删除目标，未删除，请刷新后重新确认: %w", err)
-			}
-			if current != version || item.Directory != recursive {
-				return errDeleteChanged
-			}
-			if err := view.Remove(ctx, target, recursive); err != nil {
-				return err
-			}
-			emit(jobs.Update{Stage: "done", Message: "已删除"})
-			return nil
-		})
+		return pane.endpoint.Remove(ctx, target, recursive)
 	}}, pane)
 }
 
@@ -306,12 +293,7 @@ func (a *App) QueueHash(paneID PaneID, target string, expectedConnection uint64)
 		return "", err
 	}
 	return a.submitFor(pane.generation, jobs.Job{Description: "SHA-256 · " + pane.name + ":" + target, Run: func(ctx context.Context, emit func(jobs.Update)) error {
-		var manifest transfer.Manifest
-		err := withFileEndpoint(ctx, pane.endpoint, func(view endpoint.Endpoint) error {
-			var snapshotErr error
-			manifest, snapshotErr = transfer.Snapshot(ctx, view, target, true)
-			return snapshotErr
-		})
+		manifest, err := transfer.Snapshot(ctx, pane.endpoint, target, true)
 		if err != nil {
 			return err
 		}

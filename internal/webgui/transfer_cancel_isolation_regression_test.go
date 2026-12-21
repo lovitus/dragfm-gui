@@ -180,24 +180,7 @@ func TestQueuedSFTPTransferCancellationKeepsWorkspaceAndPending(t *testing.T) {
 				case "terminal:cwd":
 					prompts <- value.(terminalCWDModel)
 				case "challenge":
-					challenge := value.(ChallengeModel)
-					// The current local↔SSH plan includes encrypted-stream and
-					// ncat-tar listener candidates before the controller relay.
-					// Approve only their listener risk so each candidate can
-					// perform its normal destination-conflict check and fall
-					// through to the SFTP relay exercised by this cancellation
-					// fixture. Other optional risk classes, especially Hans,
-					// must be skipped rather than declined. A decline means the
-					// user cancelled the whole task and correctly stops strategy
-					// execution before the controller relay.
-					accepted := challenge.Kind == "confirm" && strings.Contains(challenge.Title+"\n"+challenge.Message, "监听")
-					if accepted {
-						app.ResolveChallenge(challenge.ID, true, "", false)
-					} else if challenge.AllowSkip {
-						app.SkipChallenge(challenge.ID)
-					} else {
-						app.ResolveChallenge(challenge.ID, false, "", false)
-					}
+					app.ResolveChallenge(value.(ChallengeModel).ID, false, "", false)
 				}
 			}
 			app.mu.Unlock()
@@ -279,34 +262,8 @@ func TestQueuedSFTPTransferCancellationKeepsWorkspaceAndPending(t *testing.T) {
 				if held.kind != kind || held.id == 0 {
 					t.Fatal("gate did not observe the designated real SFTP data request")
 				}
-			case <-time.After(45 * time.Second):
-				// The production queue deliberately exhausts native, SOCKS, jump,
-				// and approved-risk candidates before controller relay. The fixture
-				// shell and SSH server already use a 45-second lifetime, so the gate
-				// must allow the same route-local cleanup budget instead of turning
-				// slow but valid fallback selection into a false regression.
-				// Keep a ring of the most recent events. The direct four-method
-				// sequence already consumes twelve running/failed records, so a
-				// fixed first-N dump hides whether the SOCKS, jump, Hans or
-				// controller-relay attempt actually started afterward.
-				recent := make([]string, 0, 64)
-				for {
-					select {
-					case update := <-events:
-						recent = append(recent, fmt.Sprintf("%s/%s/%s", update.State, update.Stage, update.Message))
-						if len(recent) > 64 {
-							recent = recent[len(recent)-64:]
-						}
-					default:
-						if len(recent) == 0 {
-							recent = append(recent, "no queued job update")
-						}
-						goto drained
-
-					}
-				}
-			drained:
-				t.Fatalf("real queued relay did not reach its payload READ/WRITE gate; recent=%s", strings.Join(recent, " | "))
+			case <-time.After(10 * time.Second):
+				t.Fatal("real queued relay did not reach its payload READ/WRITE gate")
 			}
 			awaitCommandEvent(t, events, firstID, func(job outputJobWire) bool {
 				return job.State == "running" && job.Stage == "copy"

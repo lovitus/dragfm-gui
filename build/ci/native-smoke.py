@@ -10,7 +10,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import platform
 from pathlib import Path
 import shutil
 import socket
@@ -237,24 +236,15 @@ Subsystem sftp internal-sftp
         markdown = f'#主机\n##Native SSH\n{user}@127.0.0.1:{proxy.port} --keys "ci-key" ,/bin/bash\n#私钥\n##ci-key\n{user_key.read_text().strip()}\n#socks池\n##mask-test\nuser:fixture-secret@127.0.0.1:1081\n'
         script = (project / 'build/ci/native-smoke.js').read_text()
         # Only this process tree gets an isolated login home. No runner/user
-        # profile is overwritten. On macOS use Apple's system Bash so the
-        # native path proves the real login profile is loaded. Other Unix
-        # runners retain the zsh fixture used by the existing shell checks.
+        # profile is overwritten. Prove actual zprofile + zshrc execution,
+        # rather than mistaking an inherited HOME variable for login loading.
         login_home = fixture / 'login-home'
         login_home.mkdir(mode=0o700)
-        if platform.system() == 'Darwin':
-            (login_home / '.bash_profile').write_text("export DRAGFM_NATIVE_PROFILE=profile-loaded\n. \"$HOME/.bashrc\"\n")
-            (login_home / '.bashrc').write_text("native_profile_probe() { if shopt -q login_shell; then login=yes; else login=no; fi; printf 'PROFILE=%s|LOGIN=%s\\n' \"$DRAGFM_NATIVE_PROFILE\" \"$login\"; }\nPS1='NATIVE> '\n")
-            shell = '/bin/bash'
-            profile_check = 'profile-loaded|LOGIN=yes'
-        else:
-            (login_home / '.zprofile').write_text("export DRAGFM_NATIVE_PROFILE=profile-loaded\n")
-            (login_home / '.zshrc').write_text("native_profile_probe() { printf 'PROFILE=%s\\n' \"$DRAGFM_NATIVE_PROFILE\"; }\nPROMPT='NATIVE> '\n")
-            shell = '/bin/zsh'
-            profile_check = 'profile-loaded'
+        (login_home / '.zprofile').write_text("export DRAGFM_NATIVE_PROFILE=profile-loaded\n")
+        (login_home / '.zshrc').write_text("native_profile_probe() { printf 'PROFILE=%s\\n' \"$DRAGFM_NATIVE_PROFILE\"; }\nPROMPT='NATIVE> '\n")
         from native_vault import normal_vault_startup
         normal_vault_startup(binary, fixture, evidence, native_input, login_home)
-        app_environment = dict(os.environ, HOME=str(login_home), ZDOTDIR=str(login_home), SHELL=shell)
+        app_environment = dict(os.environ, HOME=str(login_home), ZDOTDIR=str(login_home), SHELL='/bin/zsh')
         history: list[str] = []
         for phase in ('exercise', 'restore', 'changed-key'):
             if phase == 'changed-key':
@@ -266,7 +256,6 @@ Subsystem sftp internal-sftp
                         source=str(source), target=str(target), parent=str(fixture), home=home, protected=str(protected),
                         browse=str(browse), browseCount=192, browseFile='entry-0063.bin', browseDirectory='entry-0064',
                         browseFileTime=1700000000 - 63 * 60,
-                        profileCheck=profile_check,
                         hash=digest(source / 'hash.txt'), firstBytes=64*1024*1024, historyIDs=history,
                         terminalContainmentContrast=os.environ.get('DRAGFM_TERMINAL_CONTAINMENT_CONTRAST') == '1')
             (fixture / 'smoke.js').write_text('window.__dragfmSmokePlan = ' + json.dumps(plan, ensure_ascii=True) + ';\n' + script)

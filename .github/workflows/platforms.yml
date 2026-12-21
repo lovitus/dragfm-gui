@@ -4,16 +4,7 @@ name: native-platforms
 # Keep this matrix available for that later explicitly requested delivery.
 on:
   workflow_dispatch:
-    inputs:
-      all_platforms:
-        description: 'Build all six platforms only after macOS arm64 user acceptance'
-        type: boolean
-        default: false
   workflow_call:
-    inputs:
-      all_platforms:
-        type: boolean
-        default: true
 permissions:
   contents: read
 concurrency:
@@ -24,7 +15,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.all_platforms && '[{"runner":"ubuntu-24.04","goos":"linux","goarch":"amd64"},{"runner":"ubuntu-24.04-arm","goos":"linux","goarch":"arm64"},{"runner":"windows-2025","goos":"windows","goarch":"amd64"},{"runner":"windows-11-arm","goos":"windows","goarch":"arm64"},{"runner":"macos-15-intel","goos":"darwin","goarch":"amd64"},{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]' || '[{"runner":"macos-15","goos":"darwin","goarch":"arm64"}]') }}
+        include:
+          - { runner: ubuntu-24.04, goos: linux, goarch: amd64 }
+          - { runner: ubuntu-24.04-arm, goos: linux, goarch: arm64 }
+          - { runner: windows-2025, goos: windows, goarch: amd64 }
+          - { runner: windows-11-arm, goos: windows, goarch: arm64 }
+          - { runner: macos-15-intel, goos: darwin, goarch: amd64 }
+          - { runner: macos-15, goos: darwin, goarch: arm64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     defaults:
@@ -47,15 +44,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install hosted native input dependency
-        run: |
-          python3 -m pip install --disable-pip-version-check PyAutoGUI==0.9.54
-          if [ "$TARGET_OS" = darwin ]; then
-            python3 -m pip install --disable-pip-version-check pyobjc-framework-ApplicationServices==12.2.2
-          fi
       - name: Install Linux native WebKit dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev xvfb dbus-x11 python3-tk python3-dev scrot
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libwebkit2gtk-4.1-dev xvfb dbus-x11
       - name: Build the current native Wails application
         run: |
           set -euo pipefail

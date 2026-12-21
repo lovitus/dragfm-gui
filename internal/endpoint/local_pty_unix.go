@@ -44,20 +44,7 @@ func (l *Local) OpenPTY(ctx context.Context, directory, shell string, rows, colu
 		}
 		return nil, err
 	}
-	controlPath := temporary
-	navigate := false
-	switch strings.ToLower(filepath.Base(shell)) {
-	case "bash", "zsh", "fish":
-		navigate = true
-	}
-	if temporary != "" {
-		if info, statErr := os.Stat(temporary); statErr == nil && info.IsDir() {
-			controlPath = filepath.Join(temporary, ".cwd")
-		} else {
-			controlPath = temporary + ".cwd"
-		}
-	}
-	session := &localPTY{file: file, command: command, temporary: temporary, controlPath: controlPath, navigate: navigate, nonce: nonce, done: make(chan struct{})}
+	session := &localPTY{file: file, command: command, temporary: temporary, nonce: nonce, done: make(chan struct{})}
 	go func() { session.waitErr = command.Wait(); close(session.done) }()
 	go func() {
 		select {
@@ -83,7 +70,7 @@ func localLoginCommand(shell, nonce string) (*exec.Cmd, string, error) {
 		}
 		original, originalSet := os.LookupEnv("ZDOTDIR")
 		for _, file := range []string{".zshenv", ".zprofile", ".zshrc", ".zlogin"} {
-			body := zshStartup(file, directory, nonce, filepath.Join(directory, ".cwd"))
+			body := zshStartup(file, directory, nonce)
 			if err := os.WriteFile(filepath.Join(directory, file), []byte(body), 0600); err != nil {
 				_ = os.RemoveAll(directory)
 				return nil, "", err
@@ -100,35 +87,12 @@ func localLoginCommand(shell, nonce string) (*exec.Cmd, string, error) {
 		if _, set := os.LookupEnv("POSIXLY_CORRECT"); set || strings.Contains(":"+os.Getenv("SHELLOPTS")+":", ":posix:") {
 			return nil, "", errors.New("Bash 自动目录同步不支持显式 POSIX 启动模式（POSIXLY_CORRECT / SHELLOPTS=posix）；未修改用户环境")
 		}
-		if runtime.GOOS == "darwin" {
-			realHome, ok := os.LookupEnv("HOME")
-			if !ok || realHome == "" {
-				var err error
-				realHome, err = os.UserHomeDir()
-				if err != nil {
-					return nil, "", err
-				}
-			}
-			directory, err := os.MkdirTemp("", "dragfm-bash-home-*")
-			if err != nil {
-				return nil, "", err
-			}
-			if err := os.WriteFile(filepath.Join(directory, ".bash_profile"), []byte(bashAppleStartup(nonce, filepath.Join(directory, ".cwd"))), 0600); err != nil {
-				_ = os.RemoveAll(directory)
-				return nil, "", err
-			}
-			command := exec.Command(shell, "--login", "-i")
-			command.Env = overrideEnvironment(os.Environ(), map[string]string{
-				"HOME": directory, "__DRAGFM_REAL_HOME": realHome,
-			})
-			return command, directory, nil
-		}
 		file, err := os.CreateTemp("", "dragfm-bashrc-*")
 		if err != nil {
 			return nil, "", err
 		}
 		path := file.Name()
-		body := bashStartup(nonce, path+".cwd")
+		body := bashStartup(nonce)
 		if _, err = file.WriteString(body); err != nil {
 			_ = file.Close()
 			_ = os.Remove(path)
@@ -156,11 +120,7 @@ func localLoginCommand(shell, nonce string) (*exec.Cmd, string, error) {
 			"__DRAGFM_BASH_INHERIT_ERREXIT="+strconv.FormatBool(strings.Contains(":"+os.Getenv("BASHOPTS")+":", ":inherit_errexit:")))
 		return command, path, nil
 	case "fish":
-		directory, err := os.MkdirTemp("", "dragfm-fish-home-*")
-		if err != nil {
-			return nil, "", err
-		}
-		return exec.Command(shell, "-l", "-i", "-C", fishCWDHook(nonce, filepath.Join(directory, ".cwd"))), directory, nil
+		return exec.Command(shell, "-l", "-i", "-C", fishCWDHook(nonce)), "", nil
 	default:
 		file, err := os.CreateTemp("", "dragfm-env-*")
 		if err != nil {
@@ -182,56 +142,20 @@ func localLoginCommand(shell, nonce string) (*exec.Cmd, string, error) {
 	}
 }
 
-func overrideEnvironment(environment []string, values map[string]string) []string {
-	result := make([]string, 0, len(environment)+len(values))
-	for _, item := range environment {
-		name, _, ok := strings.Cut(item, "=")
-		if ok {
-			if _, replace := values[name]; replace {
-				continue
-			}
-		}
-		result = append(result, item)
-	}
-	for name, value := range values {
-		result = append(result, name+"="+value)
-	}
-	return result
-}
-
 type localPTY struct {
-	file        *os.File
-	command     *exec.Cmd
-	temporary   string
-	controlPath string
-	navigate    bool
-	nonce       string
-	once        sync.Once
-	done        chan struct{}
-	waitErr     error
-	closeErr    error
+	file      *os.File
+	command   *exec.Cmd
+	temporary string
+	nonce     string
+	once      sync.Once
+	done      chan struct{}
+	waitErr   error
+	closeErr  error
 }
 
 func (p *localPTY) CWDNonce() string      { return p.nonce }
 func (p *localPTY) Input() io.WriteCloser { return p.file }
 func (p *localPTY) Output() io.Reader     { return p.file }
-func (p *localPTY) NavigateDirectory(ctx context.Context, directory string) error {
-	if !p.navigate || p.controlPath == "" {
-		return ErrPTYNavigationUnsupported
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	temporary := p.controlPath + ".next"
-	if err := os.WriteFile(temporary, append([]byte(directory), 1), 0600); err != nil {
-		return err
-	}
-	if err := os.Rename(temporary, p.controlPath); err != nil {
-		_ = os.Remove(temporary)
-		return err
-	}
-	return nil
-}
 func (p *localPTY) Resize(rows, columns uint) error {
 	return pty.Setsize(p.file, &pty.Winsize{Rows: uint16(rows), Cols: uint16(columns)})
 }

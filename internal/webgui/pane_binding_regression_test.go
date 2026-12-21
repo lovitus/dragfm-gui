@@ -454,7 +454,7 @@ func TestPaneActionsRejectZeroAndSameNameReconnectedIdentity(t *testing.T) {
 				name string
 				run  func() error
 			}{
-				{"delete", func() error { _, err := app.QueueDelete(LeftPane, file, false, rejected.source, "stale"); return err }},
+				{"delete", func() error { _, err := app.QueueDelete(LeftPane, file, false, rejected.source); return err }},
 				{"hash", func() error { _, err := app.QueueHash(LeftPane, file, rejected.source); return err }},
 				{"command", func() error {
 					_, err := app.QueueCommand("左栏", "printf must-not-run", rejected.source, root)

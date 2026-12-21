@@ -73,9 +73,7 @@ it('does not let a delayed shell prompt replace a pending Backspace navigation',
   list.mockImplementation(async (pane, endpoint, path) => pane === 'left' && path === '/' ? navigation.promise : listing(pane, endpoint, path))
   await startWorkspace()
   const previousReads = list.mock.calls.filter(([pane, , path]) => pane === 'left' && path === '/old').length
-  const viewport = document.querySelector<HTMLElement>('.file-viewport')!
-  viewport.focus()
-  fireEvent.keyDown(viewport, { key: 'Backspace' })
+  fireEvent.keyDown(document.body, { key: 'Backspace' })
   await waitFor(() => expect(list).toHaveBeenCalledWith('left', '本机', '/', expect.any(Number)))
   await prompt('/old', 2)
   expect(list.mock.calls.filter(([pane, , path]) => pane === 'left' && path === '/old')).toHaveLength(previousReads)
