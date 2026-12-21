@@ -59,6 +59,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 3
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
@@ -92,6 +93,57 @@ jobs:
       - name: Verify SSH PTY startup with a fish login account against the old behavior
         if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
         run: python3 build/ci/connection-consistency-contrast.py --case fish-pty
+      - name: Reproduce unmasked configuration values on the previous candidate
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=a5c7dadc004a1ff1b1cba1c6e83b93e80df5857d
+          if [[ "$(git rev-parse "$CANDIDATE_SHA^")" != "$previous" ]]; then exit 0; fi
+          fixture="$RUNNER_TEMP/config-draft-baseline"
+          mkdir -p "$fixture"
+          git archive HEAD:frontend | tar -x -C "$fixture"
+          ln -s "$PWD/frontend/node_modules" "$fixture/node_modules"
+          git show "$previous:frontend/src/components/ConfigEditor.tsx" > "$fixture/src/components/ConfigEditor.tsx"
+          report="$PWD/test-results/config-draft-baseline.json"
+          code=0
+          npm --prefix "$fixture" test -- --run src/components/ConfigEditorComponent.test.tsx --reporter=json --outputFile="$report" || code=$?
+          test "$code" = 1
+          jq -e '
+            [.testResults[].assertionResults[]] as $cases |
+            [$cases[] | select(.status == "failed") | .failureMessages | join(" ")] as $failed |
+            (.numRuntimeErrorTestSuites // 0) == 0 and (.unhandledErrors // [] | length) == 0 and
+            ($failed | length) == 3 and
+            ([$failed[] | select(contains("MASK_LEADING_HASH"))] | length) == 1 and
+            ([$failed[] | select(contains("MASK_CONTINUATION"))] | length) == 1 and
+            ([$failed[] | select(contains("MASK_KEY_PHRASE"))] | length) == 1 and
+            ([$cases[] | select(.status == "passed")] | length) == 11
+          ' "$report"
+      - name: Compare stale navigation and endpoint-only display on the retained baseline
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.before == 'e2bd9742afdb5be8364d80c411c3db9fd91d9e90'
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=9fb0856f7e1fa2ed851b4a9b0c6252cfec9c43a9
+          git fetch --no-tags --depth=1 origin "$baseline"
+          fixture=$(mktemp -d "$RUNNER_TEMP/retained.XXXXXXXX")
+          git archive "$baseline" | tar -x -C "$fixture"
+          cp internal/webgui/terminal_startup_regression_test.go "$fixture/internal/webgui/"
+          cp frontend/src/components/ConfigEditorComponent.test.tsx "$fixture/frontend/src/components/"
+          ln -s "$PWD/frontend/node_modules" "$fixture/frontend/node_modules"
+          cd "$fixture"
+          code=0
+          xvfb-run -a go test -mod=vendor -tags=x11,webkit2_41 ./internal/webgui -count=1 \
+            -run '^TestTerminalProtocolRejectsPrintedPromptsAndPreservesControlPaths$/^failed-navigation$' \
+            -json > "$RUNNER_TEMP/stale-navigation.jsonl" || code=$?
+          jq -r 'select(.Test and (.Action=="fail" or .Action=="pass")) | [.Test,.Action] | @tsv' "$RUNNER_TEMP/stale-navigation.jsonl"
+          test "$code" = 1
+          jq -se '[.[] | select(.Action=="output" and (.Output | contains("STALE_NAVIGATION:"))) | .Test | split("/")[-1]] | sort == ["bash","fish","zsh"]' "$RUNNER_TEMP/stale-navigation.jsonl"
+          code=0
+          npm --prefix frontend test -- --run src/components/ConfigEditorComponent.test.tsx -t 'distinguishes an endpoint-only session' \
+            --reporter=json --outputFile="$RUNNER_TEMP/endpoint-only.json" || code=$?
+          test "$code" = 1
+          jq -e '[.testResults[].assertionResults[] | select(.status == "failed") | .failureMessages | join(" ")] | length == 1 and (.[0] | contains("ENDPOINT_ONLY_LABEL"))' "$RUNNER_TEMP/endpoint-only.json"
       - name: Test frontend
         shell: bash
         run: |
@@ -155,6 +207,24 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm --prefix frontend ci
+      - name: Verify Apple Bash login profile behavior
+        run: go test -mod=vendor ./internal/endpoint -run '^TestAppleBashLoginProfileRetainsLoginIdentity$' -count=1
+      - name: Reproduce the previous Apple Bash login identity failure
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.head_ref == 'fix/issue-3-acceptance'
+        shell: bash
+        run: |
+          set -euo pipefail
+          previous=2f7cced0a903a2a5ccd85bbf98e55b654fc4634b
+          git fetch --no-tags --depth=1 origin "$previous"
+          fixture="$RUNNER_TEMP/apple-bash-baseline"
+          mkdir -p "$fixture"
+          git archive "$previous" | tar -x -C "$fixture"
+          mkdir -p "$fixture/internal/endpoint"
+          git show HEAD:internal/endpoint/apple_bash_login_regression_test.go > "$fixture/internal/endpoint/apple_bash_login_regression_test.go"
+          code=0
+          (cd "$fixture" && go test -mod=vendor ./internal/endpoint -run '^TestAppleBashLoginProfileRetainsLoginIdentity$' -count=1) 2>&1 | tee "$RUNNER_TEMP/apple-bash-baseline.log" || code=$?
+          test "$code" = 1
+          grep -q 'Apple Bash did not retain login profile identity' "$RUNNER_TEMP/apple-bash-baseline.log"
       - run: ./build/build-wails-macos.sh dist
       - name: Install hosted-only native input dependency
         run: |

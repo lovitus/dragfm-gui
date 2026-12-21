@@ -302,6 +302,16 @@
       await click('隐藏密码');
       await wait('password re-masked', () => !document.querySelector('.cm-content').textContent.includes('fixture-secret'));
       assert(document.querySelectorAll('.cm-lineNumbers .cm-gutterElement').length > 2, 'physical line numbers missing');
+      const configDialog = document.querySelector('.modal');
+      await nativeClick(configDialog.querySelector('.modal-header button'));
+      await wait('dirty editor close guard', () => button('继续编辑', configDialog));
+      await click('重新载入已保存配置', configDialog);
+      await wait('single reload decision', () => button('保留草稿', configDialog));
+      assert(configDialog.querySelectorAll('.config-discard').length === 1 && !button('丢弃草稿并关闭', configDialog), 'stale close confirmation remained active');
+      await click('保留草稿', configDialog);
+      await click('取消', configDialog.querySelector('.modal-footer'));
+      await click('继续编辑', configDialog);
+      await wait('draft retained and refocused', () => !configDialog.querySelector('.config-discard') && configDialog.querySelector('.cm-content:focus')?.textContent.includes('Native SSH'));
       await click('验证并保存');
       await wait('configuration saved', () => !document.querySelector('.config-markdown-layout'));
       const config = await api.GetConfigTexts();
@@ -316,15 +326,10 @@
       await click('仅测试此会话', connectionRow);
       await wait('selected SSH login shown in configuration', () => connectionRow.querySelector('.connection-result.succeeded'));
       assert(connectionRow.querySelector('.connection-result').textContent.includes('不是 TCP RTT'), 'connection test is presented as remote transfer or latency evidence');
-      const allowRelay = [...connectionRow.querySelectorAll('label')].find((item) => item.textContent.includes('允许作跳板')).querySelector('input');
-      allowRelay.click();
-      await wait('endpoint-only policy saved and visible', () => !allowRelay.checked && !allowRelay.disabled && connectionRow.textContent.includes('仅端点，不作跳板'));
-      assert((await api.GetConfigTexts()).markdown.includes('###允许跳板\nfalse'), 'relay opt-out did not reach persistent Markdown');
-      await click('文本配置');
-      await wait('policy change appears in physical-line editor', () => document.querySelector('.cm-content').textContent.includes('允许跳板'));
-      await click('验证并保存');
-      await wait('policy draft can save without stale revision', () => !document.querySelector('.config-markdown-layout'));
-      checks.push('production configuration controls → selected real SSH login → relay opt-out → Markdown resave; DOM input, not OS-input proof');
+      assert(!connectionRow.textContent.includes('仅端点，不作跳板') && !connectionRow.textContent.includes('允许作跳板'), 'SSH hosts and jump sessions were presented as separate concepts');
+      checks.push('production configuration controls → selected real SSH login → cached SSH sessions share one route pool; DOM input, not OS-input proof');
+      await click('取消', document.querySelector('.modal-footer'));
+      await wait('connection configuration closed', () => !document.querySelector('.config-markdown-layout'));
       const previous = cwd.right.session;
       input(pane('right').querySelector('select'), 'Native SSH');
       await wait('SSH endpoint selected', () => pane('right').querySelector('select').value === 'Native SSH');
@@ -348,10 +353,10 @@
       await nativeClick(pane('left').querySelector('.xterm-screen'));
       await nativeText('native_profile_probe');
       await nativeKeys('enter');
-      await wait('actual zsh profile function and variable', () => terminalOutput.left.includes('\r\nPROFILE=profile-loaded\r\n'));
+      await wait('actual login profile function and variable', () => terminalOutput.left.includes(`\r\nPROFILE=${plan.profileCheck}\r\n`));
       const lastRenderedLine = (which) => [...pane(which).querySelectorAll('.xterm-rows > div')].map((item) => item.textContent.replaceAll('\u00a0', ' ').trimEnd()).filter(Boolean).at(-1);
       await wait('rendered complete zsh prompt', () => lastRenderedLine('left') === 'NATIVE>');
-      checks.push('OS terminal input executes actual zprofile variable/zshrc function; complete rendered prompt');
+      checks.push('OS terminal input executes the configured login profile function; complete rendered prompt');
       const recoveryStart = terminalOutput.left.length;
       const recoverySequence = cwd.left.sequence;
       // Leave a real readline/ZLE edit pending. File navigation must not
@@ -479,7 +484,7 @@
       await nativeClick(removeRow);
       await wait('delete row selected', () => removeRow.classList.contains('selected'));
       await nativeKeys('d');
-      await wait('delete confirmation', () => document.querySelector('.delete-confirm'));
+      await wait('delete confirmation', () => document.querySelector('.delete-confirm') && document.querySelector('.danger-button:enabled'));
       await nativeClick(document.querySelector('.danger-button'));
       await wait('deleted file disappears', () => !row('left', 'delete.txt'));
       checks.push('native d hotkey, confirmation, deletion and refresh');

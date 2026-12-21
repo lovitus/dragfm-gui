@@ -1,5 +1,5 @@
 import type {
-  Bootstrap, Challenge, ConfigTexts, DirectoryListing, DropPreview, JobUpdate,
+  Bootstrap, Challenge, ConfigTexts, DirectoryListing, DropPreview, FileEntry, JobUpdate,
   PaneID, TerminalCWD, TerminalData, TransferRequest, VaultStatus, ConnectionOverview,
 } from './types'
 
@@ -36,7 +36,8 @@ export const api = {
   changeEndpoint: (pane: PaneID, endpoint: string, peer: string, revision: number): Promise<DirectoryListing> => invoke('ChangeEndpoint', pane, endpoint, peer, revision),
   prepareDrop: (sourcePane: PaneID, sourcePath: string, destinationPane: PaneID, destinationDirectory: string, sourceConnectionID: number, destinationConnectionID: number): Promise<DropPreview> => invoke('PrepareDrop', sourcePane, sourcePath, destinationPane, destinationDirectory, sourceConnectionID, destinationConnectionID),
   queueTransfer: (request: TransferRequest): Promise<string> => invoke('QueueTransfer', request),
-  queueDelete: (pane: PaneID, path: string, recursive: boolean, connectionID: number): Promise<string> => invoke('QueueDelete', pane, path, recursive, connectionID),
+  prepareDelete: (pane: PaneID, entry: FileEntry, connectionID: number): Promise<string> => invoke('PrepareDelete', pane, entry, connectionID),
+  queueDelete: (pane: PaneID, path: string, recursive: boolean, connectionID: number, version: string): Promise<string> => invoke('QueueDelete', pane, path, recursive, connectionID, version),
   queueHash: (pane: PaneID, path: string, connectionID: number): Promise<string> => invoke('QueueHash', pane, path, connectionID),
   queueCommand: (target: string, command: string, connectionID: number, directory: string): Promise<string> => invoke('QueueCommand', target, command, connectionID, directory),
   cancelJob: (id: string): Promise<void> => invoke('CancelJob', id),

@@ -27,7 +27,9 @@ describe('navigation wins over automatic task refresh', () => {
       ? navigation : { pane, endpoint, path, connectionID: pane === 'left' ? 1 : 2, entries: [] })
     render(<Workspace initial={initial} onLock={() => {}} />)
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2))
-    fireEvent.keyDown(document.body, { key: 'Backspace' })
+    const viewport = document.querySelector<HTMLElement>('.file-viewport')!
+    viewport.focus()
+    fireEvent.keyDown(viewport, { key: 'Backspace' })
     await waitFor(() => expect(list).toHaveBeenCalledWith('left', '本机', '/', 2))
     act(() => listeners.get('job:update')!({
       id: 'completed-transfer', revision: 1, state: 'succeeded', description: 'copy',

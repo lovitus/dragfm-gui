@@ -110,8 +110,16 @@ func TestSSHPTYWithFishLoginAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	profiles := map[string]string{
-		filepath.Join(configuration, "config.fish"): "if status is-interactive\n  set -g dragfm_profile_value loaded\n  function fish_prompt\n    printf 'FISH_READY> '\n  end\nend\n",
-		filepath.Join(home, ".bash_profile"):        "dragfm_profile_value=loaded\nPS1='BASH_READY> '\n",
+		filepath.Join(configuration, "config.fish"): `if status is-interactive
+  set -g dragfm_profile_value loaded
+  function fish_prompt
+    printf 'FISH_READY> '
+  end
+else
+  printf 'Welcome to the SSH fixture'
+end
+`,
+		filepath.Join(home, ".bash_profile"): "dragfm_profile_value=loaded\nPS1='BASH_READY> '\n",
 	}
 	for file, contents := range profiles {
 		if err := os.WriteFile(file, []byte(contents), 0600); err != nil {

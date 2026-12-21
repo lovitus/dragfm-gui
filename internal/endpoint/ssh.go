@@ -704,7 +704,7 @@ func (r *Remote) OpenPTY(ctx context.Context, directory, shell string, rows, col
 		shell = "/bin/sh"
 	}
 	nonce := rand.Text()
-	loginCommand, cleanupPath, err := r.remoteLoginCommand(ctx, shell, nonce)
+	loginCommand, cleanupPath, controlPath, err := r.remoteLoginCommand(ctx, shell, nonce)
 	if err != nil {
 		return nil, err
 	}
@@ -746,7 +746,8 @@ func (r *Remote) OpenPTY(ctx context.Context, directory, shell string, rows, col
 		cleanup()
 		return nil, err
 	}
-	pty := &sshPTY{session: session, input: input, output: output, remote: r, cleanupPath: cleanupPath, nonce: nonce}
+	shellName := strings.ToLower(path.Base(shell))
+	pty := &sshPTY{session: session, input: input, output: output, remote: r, cleanupPath: cleanupPath, controlPath: controlPath, navigate: shellName == "bash" || shellName == "zsh" || shellName == "fish", nonce: nonce}
 	go func() {
 		<-ctx.Done()
 		_ = pty.Close()
@@ -754,18 +755,22 @@ func (r *Remote) OpenPTY(ctx context.Context, directory, shell string, rows, col
 	return pty, nil
 }
 
-func (r *Remote) remoteLoginCommand(ctx context.Context, shell, nonce string) (string, string, error) {
+func (r *Remote) remoteLoginCommand(ctx context.Context, shell, nonce string) (string, string, string, error) {
 	name := strings.ToLower(path.Base(shell))
 	if name == "fish" {
-		return "exec " + shellQuote(shell) + " -l -i -C " + shellQuote(fishCWDHook(nonce)), "", nil
+		directory := "/tmp/.dragfm-shell-" + randomSuffix()
+		if err := r.MkdirAll(ctx, directory, 0700); err != nil {
+			return "", "", "", err
+		}
+		return "exec " + shellQuote(shell) + " -l -i -C " + shellQuote(fishCWDHook(nonce, path.Join(directory, ".cwd"))), directory, path.Join(directory, ".cwd"), nil
 	}
 	directory := "/tmp/.dragfm-shell-" + randomSuffix()
 	if err := r.MkdirAll(ctx, directory, 0700); err != nil {
-		return "", "", err
+		return "", "", "", err
 	}
-	fail := func(err error) (string, string, error) {
+	fail := func(err error) (string, string, string, error) {
 		_ = r.Remove(context.Background(), directory, true)
-		return "", "", err
+		return "", "", "", err
 	}
 	write := func(name, body string) error {
 		target := path.Join(directory, name)
@@ -785,11 +790,14 @@ func (r *Remote) remoteLoginCommand(ctx context.Context, shell, nonce string) (s
 	switch name {
 	case "bash":
 		rc := path.Join(directory, "bashrc")
-		if err := write("bashrc", bashStartup(nonce)); err != nil {
+		if err := write("bashrc", bashStartup(nonce, path.Join(directory, ".cwd"))); err != nil {
+			return fail(err)
+		}
+		if err := write(".bash_profile", bashAppleStartup(nonce, path.Join(directory, ".cwd"))); err != nil {
 			return fail(err)
 		}
 		// Decide on the remote machine, not the GUI platform. The native Mac
-		// fixture (and system Bash aliases) must retain Apple's rcfile path.
+		// fixture (and system Bash aliases) must retain Apple's login semantics.
 		command := `{
 command -v printenv >/dev/null || { printf '%s\n' 'Bash login integration requires printenv' >&2; exit 1; }
 __DRAGFM_BASH_ENV_SET=false
@@ -819,26 +827,26 @@ unset __dragfm_name __dragfm_value __dragfm_posix
 __dragfm_shell=$(command -v ` + shellQuote(shell) + `) || exit 1
 __dragfm_system=$(uname -s) || exit 1
 if [ "$__dragfm_shell" -ef /bin/bash ] && [ "$__dragfm_system" = Darwin ]; then
-  exec ` + shellQuote(shell) + " --noprofile --rcfile " + shellQuote(rc) + ` -i
+  __DRAGFM_REAL_HOME=$HOME HOME=` + shellQuote(directory) + ` exec ` + shellQuote(shell) + ` --login -i
 fi
 unset __dragfm_shell __dragfm_system
 export __DRAGFM_BASH_ENV_SET __DRAGFM_BASH_HISTFILE_SET __DRAGFM_BASH_INHERIT_ERREXIT
 __DRAGFM_BASH_ENV=${ENV-} __DRAGFM_BASH_LOGIN=1 __DRAGFM_BASH_INIT_FILE=` + shellQuote(rc) + ` ENV='${__DRAGFM_BASH_INIT_FILE}' exec ` + shellQuote(shell) + " --posix --login -i\n}"
-		return command, directory, nil
+		return command, directory, path.Join(directory, ".cwd"), nil
 	case "zsh":
 		for _, file := range []string{".zshenv", ".zprofile", ".zshrc", ".zlogin"} {
-			body := zshStartup(file, directory, nonce)
+			body := zshStartup(file, directory, nonce, path.Join(directory, ".cwd"))
 			if err := write(file, body); err != nil {
 				return fail(err)
 			}
 		}
-		return `__DRAGFM_ZDOTDIR=${ZDOTDIR-} __DRAGFM_ZDOTDIR_SET=${ZDOTDIR+1} ZDOTDIR=` + shellQuote(directory) + " exec " + shellQuote(shell) + " -l -i", directory, nil
+		return `__DRAGFM_ZDOTDIR=${ZDOTDIR-} __DRAGFM_ZDOTDIR_SET=${ZDOTDIR+1} ZDOTDIR=` + shellQuote(directory) + " exec " + shellQuote(shell) + " -l -i", directory, path.Join(directory, ".cwd"), nil
 	default:
 		env := path.Join(directory, "env")
 		if err := write("env", posixCWDHook(nonce)); err != nil {
 			return fail(err)
 		}
-		return "ENV=" + shellQuote(env) + " exec " + shellQuote(shell) + " -l -i", directory, nil
+		return "ENV=" + shellQuote(env) + " exec " + shellQuote(shell) + " -l -i", directory, "", nil
 	}
 }
 
@@ -853,7 +861,9 @@ func (r *Remote) detectLoginShell(ctx context.Context) string {
 		err    error
 	}, 1)
 	go func() {
-		output, runErr := session.Output(`printf '%s' "$SHELL"`)
+		// A non-interactive startup file can write a greeting on stdout.
+		// NUL cannot occur in a shell path, including one with whitespace.
+		output, runErr := session.Output(`printf '\000%s\000' "$SHELL"`)
 		done <- struct {
 			output []byte
 			err    error
@@ -864,7 +874,11 @@ func (r *Remote) detectLoginShell(ctx context.Context) string {
 		if result.err != nil {
 			return ""
 		}
-		return strings.TrimSpace(string(result.output))
+		fields := bytes.SplitN(result.output, []byte{0}, 3)
+		if len(fields) != 3 {
+			return ""
+		}
+		return string(fields[1])
 	case <-ctx.Done():
 		_ = session.Close()
 		return ""
@@ -1008,6 +1022,8 @@ type sshPTY struct {
 	output      io.Reader
 	remote      *Remote
 	cleanupPath string
+	controlPath string
+	navigate    bool
 	nonce       string
 	once        sync.Once
 	closeErr    error
@@ -1016,6 +1032,23 @@ type sshPTY struct {
 func (p *sshPTY) CWDNonce() string      { return p.nonce }
 func (p *sshPTY) Input() io.WriteCloser { return p.input }
 func (p *sshPTY) Output() io.Reader     { return p.output }
+func (p *sshPTY) NavigateDirectory(ctx context.Context, directory string) error {
+	if !p.navigate || p.controlPath == "" {
+		return ErrPTYNavigationUnsupported
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	writer, err := p.remote.CreateAtomic(ctx, p.controlPath, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(writer, directory+string([]byte{1})); err != nil {
+		_ = writer.Abort()
+		return err
+	}
+	return writer.Commit()
+}
 func (p *sshPTY) Resize(rows, columns uint) error {
 	return p.session.WindowChange(int(rows), int(columns))
 }

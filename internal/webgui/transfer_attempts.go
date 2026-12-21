@@ -353,16 +353,7 @@ func (a *App) runSOCKSPool(ctx context.Context, operation transfer.Operation, pr
 			candidates = append(candidates, probe)
 		}
 	}
-	sort.SliceStable(candidates, func(i, j int) bool {
-		if candidates[i].config.LastSuccess.IsZero() != candidates[j].config.LastSuccess.IsZero() {
-			return !candidates[i].config.LastSuccess.IsZero()
-		}
-		left, right := bestRTT(candidates[i]), bestRTT(candidates[j])
-		if left != right {
-			return left < right
-		}
-		return candidates[i].config.LastSuccess.After(candidates[j].config.LastSuccess)
-	})
+	sortProbedSOCKS(candidates)
 	for _, candidate := range candidates {
 		for _, elevated := range []bool{false, true} {
 			for _, direction := range []strategy.Direction{strategy.SourcePush, strategy.TargetPull} {
@@ -396,6 +387,23 @@ func (a *App) runSOCKSPool(ctx context.Context, operation transfer.Operation, pr
 		return errors.New("没有可从实际发起端访问的 SOCKS")
 	}
 	return errors.Join(failures...)
+}
+
+// sortProbedSOCKS keeps the pool order faithful to the current connectivity
+// measurement. LastSuccess is a useful diagnostic and persistence signal, but
+// it must not move a slower proxy ahead of a faster one after the required
+// three-sample TCP probe. It is only a deterministic tie-breaker.
+func sortProbedSOCKS(candidates []probedSOCKS) {
+	sort.SliceStable(candidates, func(i, j int) bool {
+		left, right := bestRTT(candidates[i]), bestRTT(candidates[j])
+		if left != right {
+			return left < right
+		}
+		if candidates[i].config.LastSuccess.IsZero() != candidates[j].config.LastSuccess.IsZero() {
+			return !candidates[i].config.LastSuccess.IsZero()
+		}
+		return candidates[i].config.LastSuccess.After(candidates[j].config.LastSuccess)
+	})
 }
 
 type probedRelay struct {
@@ -985,6 +993,14 @@ func (a *App) transferApproval(protectedDirectory string, setSudo func(*endpoint
 		candidate := endpoint.NewSudoLocal(answer.Value)
 		if err := candidate.Check(ctx); err != nil {
 			return fmt.Errorf("sudo 验证失败，源文件未修改: %w", err)
+		}
+		// When the job owns a transferAccess, the approved endpoint must be
+		// installed into that job before the controller relay runs. Keeping it
+		// only in the local closure below leaves relay on the ordinary Local
+		// endpoint and reproduces permission denied on protected destinations.
+		if access := accessFor(ctx); access != nil {
+			access.files[strategy.TargetPull] = candidate
+			access.approved[strategy.TargetPull] = true
 		}
 		if setSudo != nil {
 			setSudo(candidate)

@@ -85,6 +85,9 @@ func (a *transferAccess) approve(ctx context.Context, risk strategy.Risk, attemp
 	if risk != strategy.SourceSudoRisk && risk != strategy.TargetSudoRisk && risk != strategy.SudoRisk {
 		return a.app.transferApproval("", nil, a.original, a.passwords)(ctx, risk, attempt)
 	}
+	if risk == strategy.SudoRisk && a.files[strategy.TargetPull] != nil {
+		return nil
+	}
 	if a.approved[side] {
 		return nil
 	}

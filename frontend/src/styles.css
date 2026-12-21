@@ -127,7 +127,7 @@ select { appearance: none; padding-right: 23px; background-image: linear-gradien
 .terminal-host .xterm { height: 100%; }
 .terminal-host .xterm-viewport { scrollbar-color: #3c4654 transparent; scrollbar-width: thin; }
 
-.task-pane { width: 100%; max-width: 100%; min-width: 0; min-height: 0; overflow: hidden; display: grid; grid-template-rows: 38px 132px minmax(110px, .8fr) minmax(180px, 1fr) 76px; background: var(--surface); }
+.task-pane { width: 100%; max-width: 100%; min-width: 0; min-height: 0; overflow: hidden auto; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 38px 132px minmax(76px, .8fr) minmax(180px, 1fr) 76px; background: var(--surface); }
 .task-pane > * { min-width: 0; max-width: 100%; }
 .task-header { display: flex; align-items: center; justify-content: space-between; padding: 0 10px; border-bottom: 1px solid var(--border); font-size: 11.5px; }
 .task-header > div { display: flex; align-items: center; gap: 7px; font-weight: 600; }
@@ -220,7 +220,9 @@ button:disabled { opacity: .48; }
 .choice-button.warning svg { color: var(--warning); }
 .delete-confirm { display: flex; align-items: center; gap: 12px; padding: 18px; }
 .delete-confirm > svg { width: 26px; height: 26px; color: var(--danger); }
-.delete-confirm strong { font-size: 12px; }
+.delete-confirm > div { min-width: 0; overflow-wrap: anywhere; }
+.delete-confirm strong { font-size: 13px; }
+.delete-confirm p[role="alert"] { color: var(--danger); font: inherit; margin-top: 10px; }
 .delete-confirm p { margin: 4px 0 0; font: 10.5px var(--mono); color: var(--muted); word-break: break-all; }
 .challenge-body { padding: 16px; }
 .challenge-body p { white-space: pre-wrap; font: 11px/1.55 var(--mono); color: var(--text-soft); }
@@ -236,6 +238,8 @@ button:disabled { opacity: .48; }
 .config-tabs button[aria-pressed="true"] { color: var(--accent); background: var(--surface-soft); }
 .config-tabs button:last-child { margin-left: auto; }
 .config-discard { flex: none; padding: 10px 14px; color: var(--danger); background: var(--surface-soft); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.config-discard > span { margin-right: auto; }
+.config-discard .secondary-button { color: var(--text); }
 .connections-panel { min-height: 0; flex: 1; overflow: auto; padding: 14px; font-size: 12px; }
 .connections-panel h3 { margin: 20px 0 8px; font-size: 13px; }
 .connections-toolbar, .connection-actions, .socks-test-target { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }

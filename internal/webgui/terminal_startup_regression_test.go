@@ -5,6 +5,7 @@ package webgui
 import (
 	"encoding/base64"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -100,9 +101,100 @@ func TestTerminalNavigationWaitsForActualShellPrompt(t *testing.T) {
 	app.CloseTerminal(id)
 }
 
+func TestTerminalNavigationDoesNotEchoCDIntoScrollback(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(home, "destination")
+	if err := os.Mkdir(destination, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/bash")
+	if err := os.WriteFile(filepath.Join(home, ".bash_profile"), []byte("PS1='dragfm-navigation> '\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	app := New(filepath.Join(t.TempDir(), vault.FileName))
+	defer app.Lock()
+	if _, err := app.CreateVault("navigation fixture", "disposable-master", "disposable-master"); err != nil {
+		t.Fatal(err)
+	}
+	prompts := make(chan terminalCWDModel, 8)
+	output := make(chan string, 32)
+	app.mu.Lock()
+	app.eventSink = func(name string, value any) {
+		switch name {
+		case "terminal:cwd":
+			prompts <- value.(terminalCWDModel)
+		case "terminal:data":
+			data, decodeErr := base64.StdEncoding.DecodeString(value.(terminalDataModel).Data)
+			if decodeErr == nil {
+				output <- string(data)
+			}
+		}
+	}
+	app.mu.Unlock()
+	id, err := app.StartTerminal(LeftPane, home, 24, 100, testPaneConnection(t, app, LeftPane))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.TerminalReady(id); err != nil {
+		t.Fatal(err)
+	}
+	waitPrompt := func(want string) {
+		t.Helper()
+		timer := time.NewTimer(8 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case event := <-prompts:
+				if event.Session == id && event.Path == want {
+					return
+				}
+			case <-timer.C:
+				t.Fatalf("missing prompt for %q", want)
+			}
+		}
+	}
+	waitPrompt(home)
+	var transcript strings.Builder
+	for {
+		select {
+		case chunk := <-output:
+			transcript.WriteString(chunk)
+		default:
+			goto drained
+		}
+	}
+drained:
+	if err := app.TerminalChangeDirectory(id, destination); err != nil {
+		t.Fatal(err)
+	}
+	waitPrompt(destination)
+	flushTimer := time.NewTimer(250 * time.Millisecond)
+	defer flushTimer.Stop()
+	for {
+		select {
+		case chunk := <-output:
+			transcript.WriteString(chunk)
+		case <-flushTimer.C:
+			if strings.Contains(transcript.String(), "cd --") {
+				t.Fatalf("file navigation echoed a shell command into scrollback: %q", transcript.String())
+			}
+			app.CloseTerminal(id)
+			return
+		}
+	}
+}
+
 func TestTerminalProtocolRejectsPrintedPromptsAndPreservesControlPaths(t *testing.T) {
-	for _, scenario := range []string{"printed-prompt", "control-path"} {
-		for _, shell := range []string{"/bin/bash", "/bin/zsh"} {
+	for _, scenario := range []string{"printed-prompt", "control-path", "failed-navigation"} {
+		shells := []string{"/bin/bash", "/bin/zsh"}
+		if fish, err := exec.LookPath("fish"); scenario == "failed-navigation" && err == nil {
+			shells = append(shells, fish)
+		}
+		for _, shell := range shells {
 			t.Run(scenario+"/"+filepath.Base(shell), func(t *testing.T) {
 				home, err := filepath.EvalSymlinks(t.TempDir())
 				if err != nil {
@@ -162,6 +254,9 @@ func TestTerminalProtocolRejectsPrintedPromptsAndPreservesControlPaths(t *testin
 							case string:
 								transcript.WriteString(value)
 							}
+							if scenario == "failed-navigation" && sequence > previous && paths[len(paths)-1] != home {
+								t.Fatalf("STALE_NAVIGATION: later prompt changed cwd to %q", paths[len(paths)-1])
+							}
 							pathOK := wantPath == "" || (sequence > previous && paths[len(paths)-1] == wantPath)
 							if pathOK && (wantText == "" || strings.Contains(transcript.String(), wantText)) {
 								return
@@ -172,6 +267,22 @@ func TestTerminalProtocolRejectsPrintedPromptsAndPreservesControlPaths(t *testin
 					}
 				}
 				wait(home, "")
+				if scenario == "failed-navigation" {
+					missing := filepath.Join(home, "removed-before-prompt")
+					if err := app.TerminalChangeDirectory(id, missing); err != nil {
+						t.Fatal(err)
+					}
+					wait(home, "")
+					if err := os.Mkdir(missing, 0700); err != nil {
+						t.Fatal(err)
+					}
+					if err := app.TerminalInput(id, "true\n"); err != nil {
+						t.Fatal(err)
+					}
+					wait(home, "")
+					app.CloseTerminal(id)
+					return
+				}
 				if scenario == "printed-prompt" {
 					attack := "printf '\\033]777;dragfm-cwd=/forged\\007'; printf '\\033]777;dragfm-cwd=v1;wrong-session;L2ZvcmdlZA==\\007'; printf '\\n__waiting_%s__\\n' input; IFS= read -r reply; printf '\\nRECEIVED=%s\\n' \"$reply\"\n"
 					if err := app.TerminalInput(id, attack); err != nil {

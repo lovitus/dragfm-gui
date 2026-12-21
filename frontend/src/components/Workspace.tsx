@@ -16,21 +16,35 @@ function emptyListing(pane: PaneID, endpoint: string, path: string): DirectoryLi
 }
 
 type DragState = { pane: PaneID; entry: FileEntry; x: number; y: number }
+type DeleteDialog = { pane: PaneID; entry: FileEntry; connectionID: number; version?: string; error?: string; submitting?: boolean }
 
 export function resolveDropTarget(under: HTMLElement | null, sourcePane: PaneID, panePaths: Record<PaneID, string>): { pane: PaneID; directory: string } | null {
-  const paneElement = under?.closest<HTMLElement>('.file-pane[data-pane]')
+  // Only the scrollable file viewport is a drop surface.  The pane itself
+  // also contains a toolbar, status bar, terminal and resize handle; using a
+  // broad pane selector here would silently turn those controls into a drop
+  // target for the currently open directory.
+  const paneElement = under?.closest<HTMLElement>('.file-viewport[data-drop-root][data-pane]')
   const destinationPane = paneElement?.dataset.pane as PaneID | undefined
   if (!destinationPane || destinationPane === sourcePane) return null
-  const directoryRow = under?.closest<HTMLElement>('[data-drop-directory]')
-  return { pane: destinationPane, directory: directoryRow?.dataset.dropDirectory || panePaths[destinationPane] }
+  const row = under?.closest<HTMLElement>('.file-row')
+  if (row && !row.dataset.dropDirectory) return null
+  return { pane: destinationPane, directory: row?.dataset.dropDirectory || panePaths[destinationPane] }
+}
+
+function fileListFocused(target: EventTarget | null): boolean {
+  // Keyboard file actions are scoped to the actual file viewport.  A blank
+  // viewport click focuses that element (see FilePane); body, task controls,
+  // terminal and path inputs must never inherit file-manager shortcuts.
+  const focus = target instanceof Element && target !== document.body ? target : document.activeElement
+  return focus instanceof Element && !isEditingTarget(focus) && !!focus.closest('.file-viewport')
 }
 
 export function shouldNavigateOnBackspace(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'metaKey' | 'target'>, modalOpen: boolean): boolean {
-  return !modalOpen && event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && !isEditingTarget(event.target)
+  return !modalOpen && event.key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey && fileListFocused(event.target)
 }
 
 export function fileShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'metaKey' | 'target' | 'repeat'>, modalOpen: boolean): 'delete' | 'hash' | null {
-  if (modalOpen || event.repeat || event.ctrlKey || event.altKey || event.metaKey || isEditingTarget(event.target)) return null
+  if (modalOpen || event.repeat || event.ctrlKey || event.altKey || event.metaKey || !fileListFocused(event.target)) return null
   if (event.key.toLowerCase() === 'd') return 'delete'
   if (event.key.toLowerCase() === 'h') return 'hash'
   return null
@@ -55,7 +69,29 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
   const [drag, setDrag] = useState<DragState | null>(null)
   const [dropTarget, setDropTarget] = useState<{ pane: PaneID; directory: string } | null>(null)
   const [dropPreview, setDropPreview] = useState<DropPreview | null>(null)
-  const [deleteEntry, setDeleteEntry] = useState<{ pane: PaneID; entry: FileEntry; connectionID: number } | null>(null)
+  const [deleteEntry, setDeleteEntry] = useState<DeleteDialog | null>(null)
+  const openDelete = useCallback((pane: PaneID) => {
+    const model = modelsRef.current[pane]
+    if (!paneReady(model) || !model.selected) return
+    const request = { pane, entry: model.selected, connectionID: model.listing.connectionID! }
+    setDeleteEntry(request)
+    // A late preview cannot arm a different dialog, even for the same path.
+    void api.prepareDelete(pane, request.entry, request.connectionID).then(
+      version => setDeleteEntry(current => current === request ? { ...request, version } : current),
+      reason => setDeleteEntry(current => current === request ? { ...request, error: String(reason) } : current),
+    )
+  }, [])
+  const confirmDelete = async () => {
+    if (!deleteEntry?.version || deleteEntry.submitting) return
+    const pending = { ...deleteEntry, submitting: true }
+    setDeleteEntry(pending)
+    try {
+      await api.queueDelete(pending.pane, pending.entry.path, pending.entry.directory, pending.connectionID, deleteEntry.version)
+      setDeleteEntry(current => current === pending ? null : current)
+    } catch (reason) {
+      setDeleteEntry(current => current === pending ? { ...pending, submitting: false, version: undefined, error: String(reason) } : current)
+    }
+  }
   const [settings, setSettings] = useState(false)
   const [operationError, setOperationError] = useState('')
   const dragCleanup = useRef<(() => void) | null>(null)
@@ -89,11 +125,13 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
     catch (reason) { setOperationError(String(reason)); return false }
   }, [])
 
-  const load = useCallback(async (pane: PaneID, path?: string, endpoint?: string, preserveSelection = false, fromTerminal = false) => {
+  const load = useCallback(async (pane: PaneID, path?: string, endpoint?: string, preserveSelection = false, fromTerminal = false, force = false) => {
     if (switching.current[pane]) return
     // A completion refresh must not replace a newer user navigation with
-    // the old, still-rendered directory while its request is in flight.
-    if (path === undefined && endpoint === undefined && listingInFlight.current[pane]) return
+    // the old, still-rendered directory while its request is in flight. A
+    // manual refresh is explicit user intent, so it supersedes an automatic
+    // refresh and gets its own revision instead of silently doing nothing.
+    if (path === undefined && endpoint === undefined && listingInFlight.current[pane] && !force) return
     const userNavigation = !fromTerminal && (path !== undefined || endpoint !== undefined)
     const navigationID = userNavigation ? cwdGates.current[pane].begin() : cwdGates.current[pane].current
     if (userNavigation) {
@@ -106,7 +144,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
     const revision = ++revisions.current[pane]
     const requestedPath = path || current.listing.path
     const requestedEndpoint = endpoint || current.listing.endpoint
-    modelsRef.current = { ...modelsRef.current, [pane]: { ...current, requestedPath, loading: true, error: '' } }
+    modelsRef.current = { ...modelsRef.current, [pane]: { ...current, requestedPath, loading: true, error: '', selected: preserveSelection ? current.selected : undefined } }
     setModels((old) => ({ ...old, [pane]: { ...old[pane], requestedPath, loading: true, error: '', selected: preserveSelection ? old[pane].selected : undefined } }))
     try {
       const listing = await api.list(pane, requestedEndpoint, requestedPath, revision)
@@ -114,7 +152,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
       if (userNavigation) cwdGates.current[pane].resolve(listing.path, current.listing.path)
       // Publish the authoritative location before React commits its render;
       // a prompt/refresh arriving in that interval must not reload the old path.
-      modelsRef.current = { ...modelsRef.current, [pane]: { ...modelsRef.current[pane], listing, navigationID } }
+      modelsRef.current = { ...modelsRef.current, [pane]: { ...modelsRef.current[pane], listing, navigationID, selected: preserveSelection ? modelsRef.current[pane].selected : undefined } }
       setModels((old) => {
         // Preserve the latest selection, including a click made while this
         // background listing was pending. Never retain a deleted/stale entry.
@@ -147,7 +185,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
       const selected = model.selected
       if (action && selected && paneReady(model)) {
         event.preventDefault()
-        if (action === 'delete') setDeleteEntry({ pane: activePane, entry: selected, connectionID: model.listing.connectionID! })
+        if (action === 'delete') openDelete(activePane)
         else void runAction(() => api.queueHash(activePane, selected.path, model.listing.connectionID!))
         return
       }
@@ -167,7 +205,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
     }
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
-  }, [activePane, challengeOpen, deleteEntry, dropPreview, load, onLock, runAction, settings])
+  }, [activePane, challengeOpen, deleteEntry, dropPreview, load, onLock, openDelete, runAction, settings])
   useEffect(() => {
     let disposed = false
     let latest: JobUpdate[] = []
@@ -377,12 +415,12 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
           onRefresh={() => {
             const model = modelsRef.current[pane]
             if (model.error) void load(pane, model.requestedPath || model.listing.path)
-            else void load(pane)
+            else void load(pane, undefined, undefined, false, false, true)
           }}
           onSyncFailure={(navigationID) => modelsRef.current[pane].listing.connectionID === models[pane].listing.connectionID && cwdGates.current[pane].clear(navigationID)}
           onSelect={(entry) => select(pane, entry)}
           onBeginDrag={beginDrag}
-          onDelete={() => paneReady(models[pane]) && models[pane].selected && setDeleteEntry({ pane, entry: models[pane].selected!, connectionID: models[pane].listing.connectionID! })}
+          onDelete={() => openDelete(pane)}
           onHash={() => paneReady(models[pane]) && models[pane].selected && void runAction(() => api.queueHash(pane, models[pane].selected!.path, models[pane].listing.connectionID!))}
         />)}
         <TaskPane jobs={jobs} activity={activity} history={history} activePane={activePane} onCommand={(target, command) => runAction(() => {
@@ -404,9 +442,17 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
           </div>
         </div>
       </Modal>}
-      {deleteEntry && <Modal title="确认删除" onClose={() => setDeleteEntry(null)}>
-        <div className="delete-confirm"><Icon name="trash" /><div><strong>{deleteEntry.entry.name}</strong><p>{deleteEntry.entry.path}</p></div></div>
-        <footer className="modal-footer"><span>删除任务将进入队列，并在完成后刷新两栏。</span><button className="secondary-button" onClick={() => setDeleteEntry(null)}>取消</button><button className="danger-button" onClick={() => { void runAction(() => api.queueDelete(deleteEntry.pane, deleteEntry.entry.path, deleteEntry.entry.directory, deleteEntry.connectionID)).then((success) => { if (success) setDeleteEntry(null) }) }}>删除</button></footer>
+      {deleteEntry && <Modal title="确认删除" onClose={deleteEntry.submitting ? undefined : () => setDeleteEntry(null)}>
+        <div className="delete-confirm"><Icon name="trash" /><div>
+          <strong>{deleteEntry.entry.name}</strong>
+          <p>{models[deleteEntry.pane].listing.endpoint} · {deleteEntry.entry.path}</p>
+          {deleteEntry.error && <p role="alert">{deleteEntry.error}</p>}
+        </div></div>
+        <footer className="modal-footer">
+          <span aria-live="polite">{deleteEntry.error ? '未加入队列' : !deleteEntry.version ? '正在核对删除目标…' : deleteEntry.entry.directory ? '将永久删除整个目录及其内容。' : deleteEntry.entry.symlink ? '只删除符号链接，保留链接指向的内容。' : '将永久删除此文件。执行前会再次核对目标。'}</span>
+          <button className="secondary-button" disabled={deleteEntry.submitting} onClick={() => setDeleteEntry(null)}>取消</button>
+          <button className="danger-button" disabled={!deleteEntry.version || deleteEntry.submitting} onClick={() => void confirmDelete()}>{deleteEntry.submitting ? '正在提交…' : '删除'}</button>
+        </footer>
       </Modal>}
       {settings && <ConfigEditor onClose={() => setSettings(false)} onSaved={(next, close = true) => {
         setBootstrap(next)

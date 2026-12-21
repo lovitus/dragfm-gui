@@ -4,7 +4,7 @@
 
 ## 本批增量：fish 登录账号的 SSH PTY
 
-SSH exec 由远端账号的登录 Shell 解释。默认 Shell 探测改用普通 `$SHELL` 展开。fish 登录账号通过 POSIX `sh` 执行引导，再由同一 PTY 启动默认 fish 或显式配置的 Shell。远端引导与文件栏发给 Shell 的目录命令共享兼容两类 Shell 的参数引用。
+SSH exec 由远端账号的登录 Shell 解释。探测命令用两个 NUL 界定 `$SHELL` 的值，避免把启动脚本输出的欢迎语拼进可执行文件路径。两种 SSH PTY 用例的非交互配置都会输出不带换行的欢迎语。fish 登录账号通过 POSIX `sh` 执行引导，再由同一 PTY 启动默认 fish 或显式配置的 Shell。远端引导与文件栏发给 Shell 的目录命令共享兼容两类 Shell 的参数引用。
 
 一次性 hosted 对照保留实际 SSH 连接、fish 执行器和 OS PTY，仅撤回启动修复。默认 fish 须在错误 Shell 的断言处失败，指定 Bash 须实见 fish 的 POSIX 引导解析错误。当前两边须执行各自的登录配置、进入交互登录模式、正确读取包含引号和反斜杠的目录。既有 Bash/Zsh 仍走原对照。此批验证 SSH PTY 启动，Apple `/bin/bash` 原生登录身份和其他传输命令兼容性分别保留已有边界。
 

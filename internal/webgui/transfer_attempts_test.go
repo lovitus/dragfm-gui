@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/flyssh/flyssh/pkg/connector"
+	"github.com/lovitus/dragfm-gui/internal/config"
 	"github.com/lovitus/dragfm-gui/internal/endpoint"
 	"github.com/lovitus/dragfm-gui/internal/strategy"
 	"github.com/lovitus/dragfm-gui/internal/transfer"
@@ -130,6 +132,34 @@ func TestLocalDestinationWritePreflight(t *testing.T) {
 	}
 }
 
+func TestSudoRiskApprovalBindsTargetEndpointToRelay(t *testing.T) {
+	app := New(filepath.Join(t.TempDir(), "unused.vault"))
+	app.mu.Lock()
+	app.eventSink = func(name string, value any) {
+		if name != "challenge" {
+			return
+		}
+		challenge := value.(ChallengeModel)
+		app.ResolveChallenge(challenge.ID, true, "", false)
+	}
+	app.mu.Unlock()
+
+	operation := transfer.Operation{
+		Source:      endpoint.NewLocal(),
+		Destination: endpoint.NewLocal(),
+		TargetPath:  filepath.Join(t.TempDir(), "protected", "payload"),
+	}
+	ctx, access := newTransferAccess(context.Background(), app, operation)
+	approve := app.transferApproval(filepath.Dir(operation.TargetPath), nil, operation, make(map[strategy.Direction]string))
+	err := approve(ctx, strategy.SudoRisk, strategy.Attempt{Direction: strategy.TargetPull, Elevated: true})
+	if err != nil {
+		t.Skipf("host does not provide passwordless sudo for this regression: %v", err)
+	}
+	if _, ok := access.files[strategy.TargetPull].(*endpoint.SudoLocal); !ok {
+		t.Fatalf("approved sudo endpoint was not bound to target relay: %#v", access.files[strategy.TargetPull])
+	}
+}
+
 type scriptedTCPProber struct {
 	results []struct {
 		duration time.Duration
@@ -168,6 +198,32 @@ func TestProbeTCPMedianRequiresTwoOfThreeSamples(t *testing.T) {
 	}}
 	if _, err := probeTCPMedian(prober, "proxy.example:1080"); err == nil || prober.calls != 3 {
 		t.Fatalf("one successful sample must not pass: err=%v calls=%d", err, prober.calls)
+	}
+}
+
+func TestSortProbedSOCKSUsesCurrentMedianRTTBeforeLastSuccess(t *testing.T) {
+	now := time.Now()
+	candidates := []probedSOCKS{
+		{
+			config:    config.SOCKSProxy{ID: "slow-cached", Name: "slow-cached", LastSuccess: now},
+			sourceRTT: 180 * time.Millisecond, sourceOK: true,
+		},
+		{
+			config:    config.SOCKSProxy{ID: "fast-new", Name: "fast-new"},
+			sourceRTT: 20 * time.Millisecond, sourceOK: true,
+		},
+		{
+			config:    config.SOCKSProxy{ID: "target-fast", Name: "target-fast", LastSuccess: now.Add(-time.Hour)},
+			sourceRTT: 90 * time.Millisecond, sourceOK: true,
+			targetRTT: 10 * time.Millisecond, targetOK: true,
+		},
+	}
+
+	sortProbedSOCKS(candidates)
+	got := []string{candidates[0].config.ID, candidates[1].config.ID, candidates[2].config.ID}
+	want := []string{"target-fast", "fast-new", "slow-cached"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("SOCKS order=%v want=%v", got, want)
 	}
 }
 
