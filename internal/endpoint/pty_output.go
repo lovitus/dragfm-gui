@@ -16,6 +16,12 @@ import (
 // A nonce prevents ordinary printed files from spoofing prompt readiness, not
 // code already executing with access to the shell's own startup script.
 func FilterCWDMarkers(source io.Reader, nonce string, update func(string)) io.ReadCloser {
+	return FilterCWDPrompts(source, nonce, func(directory string, _ bool) { update(directory) })
+}
+
+// FilterCWDPrompts distinguishes a prompt that consumed the file pane's request
+// from an ordinary redraw, even if the working directory did not change.
+func FilterCWDPrompts(source io.Reader, nonce string, update func(string, bool)) io.ReadCloser {
 	reader, writer := io.Pipe()
 	go func() {
 		defer writer.Close()
@@ -64,10 +70,11 @@ func FilterCWDMarkers(source io.Reader, nonce string, update func(string)) io.Re
 					}
 					if nonce != "" {
 						if encoded, ok := strings.CutPrefix(string(payload[:end]), "v1;"+nonce+";"); ok {
+							encoded, navigation := strings.CutPrefix(encoded, "cd;")
 							decoded, decodeErr := base64.StdEncoding.Strict().DecodeString(encoded)
 							directory := string(decoded)
 							if decodeErr == nil && !strings.ContainsRune(directory, 0) && (path.IsAbs(directory) || filepath.IsAbs(directory)) {
-								update(directory)
+								update(directory, navigation)
 							}
 						}
 					}

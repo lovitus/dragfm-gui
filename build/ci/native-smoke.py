@@ -252,6 +252,21 @@ Subsystem sftp internal-sftp
             (login_home / '.zshrc').write_text("native_profile_probe() { printf 'PROFILE=%s\\n' \"$DRAGFM_NATIVE_PROFILE\"; }\nPROMPT='NATIVE> '\n")
             shell = '/bin/zsh'
             profile_check = 'profile-loaded'
+        # Remove only an empty disposable directory, on the prompt after
+        # arming. The file pane has already listed it by the time cd runs.
+        vanished = login_home / 'vanishing'
+        vanished.mkdir(mode=0o700)
+        with (login_home / '.bashrc').open('a') as profile:
+            profile.write("""
+native_arm() { native_turn=arm; }
+native_before_prompt() {
+  case "$native_turn" in
+    arm) native_turn=remove ;;
+    remove) native_turn=done; rmdir "$HOME/vanishing" && printf 'REMOVED_FOR_CD\\n' ;;
+  esac
+}
+PROMPT_COMMAND=native_before_prompt
+""")
         from native_vault import normal_vault_startup
         normal_vault_startup(binary, fixture, evidence, native_input, login_home)
         app_environment = dict(os.environ, HOME=str(login_home), ZDOTDIR=str(login_home), SHELL=shell)
@@ -266,7 +281,7 @@ Subsystem sftp internal-sftp
                         source=str(source), target=str(target), parent=str(fixture), home=home, protected=str(protected),
                         browse=str(browse), browseCount=192, browseFile='entry-0063.bin', browseDirectory='entry-0064',
                         browseFileTime=1700000000 - 63 * 60,
-                        profileCheck=profile_check,
+                        profileCheck=profile_check, vanished=str(vanished),
                         hash=digest(source / 'hash.txt'), firstBytes=64*1024*1024, historyIDs=history,
                         terminalContainmentContrast=os.environ.get('DRAGFM_TERMINAL_CONTAINMENT_CONTRAST') == '1')
             (fixture / 'smoke.js').write_text('window.__dragfmSmokePlan = ' + json.dumps(plan, ensure_ascii=True) + ';\n' + script)

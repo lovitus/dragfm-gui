@@ -105,6 +105,11 @@ func (a *App) TerminalResize(sessionID string, rows, columns int) error {
 	return session.pty.Resize(uint(rows), uint(columns))
 }
 
+type terminalNavigation struct {
+	hooked bool
+	result chan string
+}
+
 func (a *App) TerminalChangeDirectory(sessionID, directory string) error {
 	if strings.ContainsRune(directory, 0) {
 		return errors.New("目录路径不能包含 NUL")
@@ -118,28 +123,62 @@ func (a *App) TerminalChangeDirectory(sessionID, directory string) error {
 		return err
 	}
 	session.writeMu.Lock()
-	defer session.writeMu.Unlock()
-	if !session.busy.CompareAndSwap(false, true) {
-		return errors.New("终端正在编辑输入或执行命令；未向程序注入 cd，请先返回 Shell 提示符")
+	request, err := session.sendNavigation(abs)
+	session.writeMu.Unlock()
+	if err != nil {
+		return err
 	}
-	if navigator, ok := session.pty.(endpoint.PTYDirectoryNavigator); ok {
+
+	// A successful write only delivered the request. Resolve this RPC on the
+	// shell's own prompt so that a failed cd takes the same UI recovery path
+	// as a refused request. Never hold the input lock while awaiting the shell.
+	select {
+	case actual := <-request.result:
+		if actual != abs {
+			return errors.New("终端未进入所选目录，文件栏将跟随 Shell 的实际目录")
+		}
+		return nil
+	case <-session.ctx.Done():
+		return session.ctx.Err()
+	case <-time.After(30 * time.Second):
+		session.navigation.CompareAndSwap(request, nil)
+		return errors.New("等待 Shell 确认目录超时，收到新提示符后将重新同步")
+	}
+}
+
+func (session *terminalSession) sendNavigation(abs string) (*terminalNavigation, error) {
+	if session.navigation.Load() != nil || !session.busy.CompareAndSwap(false, true) {
+		return nil, errors.New("终端正在编辑输入或执行命令；未向程序注入 cd，请先返回 Shell 提示符")
+	}
+	navigator, hooked := session.pty.(endpoint.PTYDirectoryNavigator)
+	request := &terminalNavigation{hooked: hooked, result: make(chan string, 1)}
+	// Publish before the atomic control-file rename. The shell may process
+	// it during a redraw before the remote write has returned.
+	session.navigation.Store(request)
+	if hooked {
 		if navErr := navigator.NavigateDirectory(session.ctx, abs); navErr == nil {
-			// A bare newline asks the already-idle line editor to redraw its
-			// prompt. The startup hook consumes the control file before that
-			// prompt and changes the parent shell directory. No cd command is
-			// typed into the PTY, so the path never enters scrollback.
-			_, err = io.WriteString(session.pty.Input(), "\n")
-			if err != nil {
-				session.busy.Store(false)
+			if session.navigation.Load() != request {
+				return request, nil
 			}
-			return err
-		} else if !errors.Is(navErr, endpoint.ErrPTYNavigationUnsupported) {
+		} else if errors.Is(navErr, endpoint.ErrPTYNavigationUnsupported) {
+			request = &terminalNavigation{result: request.result}
+			session.navigation.Store(request)
+		} else {
+			session.navigation.CompareAndSwap(request, nil)
 			session.busy.Store(false)
-			return navErr
+			return nil, navErr
 		}
 	}
-	_, err = io.WriteString(session.pty.Input(), terminalCDForEndpoint(session.endpoint, abs))
-	return err
+	input := "\n"
+	if !request.hooked {
+		input = terminalCDForEndpoint(session.endpoint, abs)
+	}
+	_, err := io.WriteString(session.pty.Input(), input)
+	if err != nil {
+		session.navigation.CompareAndSwap(request, nil)
+		session.busy.Store(false)
+	}
+	return request, err
 }
 
 func terminalCDCommand(directory string) string {
@@ -188,8 +227,16 @@ func (a *App) terminal(sessionID string) (*terminalSession, error) {
 
 func (a *App) pumpTerminal(session *terminalSession) {
 	defer a.finishTerminal(session.id)
-	filtered := endpoint.FilterCWDMarkers(session.pty.Output(), session.pty.CWDNonce(), func(directory string) {
+	filtered := endpoint.FilterCWDPrompts(session.pty.Output(), session.pty.CWDNonce(), func(directory string, consumed bool) {
+		request := session.navigation.Load()
+		if request != nil && request.hooked && !consumed {
+			// A delayed redraw cannot acknowledge a control file it did not read.
+			return
+		}
 		session.busy.Store(false)
+		if request != nil && session.navigation.CompareAndSwap(request, nil) {
+			request.result <- directory
+		}
 		a.mu.Lock()
 		pane := a.panes[session.pane]
 		if a.store == nil || a.locking || a.terminals[session.id] != session || pane == nil || pane.stale || pane.connection != session.connection || pane.endpoint != session.endpoint {

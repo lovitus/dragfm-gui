@@ -254,7 +254,7 @@ func TestTerminalProtocolRejectsPrintedPromptsAndPreservesControlPaths(t *testin
 							case string:
 								transcript.WriteString(value)
 							}
-							if scenario == "failed-navigation" && sequence > previous && paths[len(paths)-1] != home {
+							if scenario == "failed-navigation" && wantPath == home && sequence > previous && paths[len(paths)-1] != home {
 								t.Fatalf("STALE_NAVIGATION: later prompt changed cwd to %q", paths[len(paths)-1])
 							}
 							pathOK := wantPath == "" || (sequence > previous && paths[len(paths)-1] == wantPath)
@@ -269,10 +269,13 @@ func TestTerminalProtocolRejectsPrintedPromptsAndPreservesControlPaths(t *testin
 				wait(home, "")
 				if scenario == "failed-navigation" {
 					missing := filepath.Join(home, "removed-before-prompt")
-					if err := app.TerminalChangeDirectory(id, missing); err != nil {
-						t.Fatal(err)
-					}
+					// A successful PTY write is not confirmation that cd worked.
+					// The frontend needs the refusal as well as the actual prompt.
+					refusal := app.TerminalChangeDirectory(id, missing)
 					wait(home, "")
+					if refusal == nil {
+						t.Fatal("CD_FALSE_SUCCESS: shell stayed in the old directory but navigation succeeded")
+					}
 					if err := os.Mkdir(missing, 0700); err != nil {
 						t.Fatal(err)
 					}
@@ -280,6 +283,10 @@ func TestTerminalProtocolRejectsPrintedPromptsAndPreservesControlPaths(t *testin
 						t.Fatal(err)
 					}
 					wait(home, "")
+					if err := app.TerminalChangeDirectory(id, missing); err != nil {
+						t.Fatalf("explicit retry after recreation: %v", err)
+					}
+					wait(missing, "")
 					app.CloseTerminal(id)
 					return
 				}

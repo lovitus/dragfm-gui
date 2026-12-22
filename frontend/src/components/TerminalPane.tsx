@@ -66,6 +66,7 @@ export default function TerminalPane({ pane, path, active, onCWD, onSyncFailure,
     const reportError = (reason: unknown) => { if (!disposed) setError(String(reason)) }
     const changeDirectory = (directory: string) => {
       const navigation = navigationRef.current
+      setError('')
       if (directory === shellPath && pendingNavigation === undefined) {
         // A prompt rejected during navigation/switching may already have
         // reached this location. Acknowledge it without injecting another cd.

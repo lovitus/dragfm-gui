@@ -107,6 +107,7 @@ type ConnectionRow struct {
 	Disabled     bool   `json:"disabled"`
 	RelayAllowed bool   `json:"relayAllowed"`
 	RelayReady   bool   `json:"relayReady"`
+	RelayCached  bool   `json:"relayCached"`
 	LastRTT      int64  `json:"lastRTT"`
 	LastSuccess  string `json:"lastSuccess"`
 }

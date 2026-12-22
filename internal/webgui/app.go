@@ -48,6 +48,7 @@ type terminalSession struct {
 	connection  uint64
 	ctx         context.Context
 	busy        atomic.Bool
+	navigation  atomic.Pointer[terminalNavigation]
 	cwdSequence atomic.Uint64
 }
 

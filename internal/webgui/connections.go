@@ -39,7 +39,7 @@ func (a *App) GetConnectionOverview() (ConnectionOverview, error) {
 		var latest time.Time
 		for _, relay := range a.document.Relays {
 			if relay.RelayHostID == host.ID && !host.Disabled && !host.NoRelay {
-				row.RelayReady = true
+				row.RelayCached = true
 				if relay.LastSuccess.After(latest) {
 					latest = relay.LastSuccess
 				}

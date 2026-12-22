@@ -320,11 +320,13 @@
       await click('连接配置');
       await click('连接、池与缓存');
       const connectionRow = await wait('saved connection status row', () => document.querySelector('.connection-row[aria-label="Native SSH"]'));
+      assert(connectionRow.textContent.includes('暂不作为跳板'), 'saved SSH route was already described as eligible');
       const footer = document.querySelector('.modal-footer').getBoundingClientRect();
       const dialog = document.querySelector('.modal').getBoundingClientRect();
       assert(footer.bottom <= dialog.bottom + 1 && dialog.bottom <= window.innerHeight + 1, 'configuration controls overflow the native viewport');
       await click('仅测试此会话', connectionRow);
       await wait('selected SSH login shown in configuration', () => connectionRow.querySelector('.connection-result.succeeded'));
+      await wait('authenticated session becomes eligible without claiming transfer success', () => connectionRow.textContent.includes('本次已登录，可作为跳板候选'));
       assert(connectionRow.querySelector('.connection-result').textContent.includes('不是 TCP RTT'), 'connection test is presented as remote transfer or latency evidence');
       assert(!connectionRow.textContent.includes('仅端点，不作跳板') && !connectionRow.textContent.includes('允许作跳板'), 'SSH hosts and jump sessions were presented as separate concepts');
       checks.push('production configuration controls → selected real SSH login → cached SSH sessions share one route pool; DOM input, not OS-input proof');
@@ -357,6 +359,25 @@
       const lastRenderedLine = (which) => [...pane(which).querySelectorAll('.xterm-rows > div')].map((item) => item.textContent.replaceAll('\u00a0', ' ').trimEnd()).filter(Boolean).at(-1);
       await wait('rendered complete zsh prompt', () => lastRenderedLine('left') === 'NATIVE>');
       checks.push('OS terminal input executes the configured login profile function; complete rendered prompt');
+      const beforeArm = cwd.left.sequence;
+      await nativeText('native_arm');
+      await nativeKeys('enter');
+      await wait('arm empty directory removal', () => cwd.left.sequence > beforeArm && lastRenderedLine('left') === 'NATIVE>');
+      const beforeRemoval = cwd.left.sequence;
+      await nativeClick(pathInput('left'));
+      input(pathInput('left'), plan.vanished);
+      await pause(40);
+      await nativeKeys('enter');
+      await wait('directory disappeared between listing and shell cd', () => cwd.left.sequence > beforeRemoval &&
+        cwd.left.path === plan.source && terminalOutput.left.includes('REMOVED_FOR_CD'));
+      await wait('failed shell cd restores browser and reports refusal', () => pathInput('left').value === plan.source &&
+        !pane('left').querySelector('.loading-line') && row('left', 'first.bin') && pane('left').querySelector('.terminal-error'));
+      await nativeClick(pane('left').querySelector('.xterm-screen'));
+      await nativeText('touch after-cd.txt');
+      await nativeKeys('enter');
+      await wait('file refresh after failed shell cd', () => row('left', 'after-cd.txt') && cwd.left.path === plan.source &&
+        !pane('left').querySelector('.terminal-error') && lastRenderedLine('left') === 'NATIVE>');
+      checks.push('directory disappeared after listing, actual shell cwd restored, next command refreshed the file list');
       const recoveryStart = terminalOutput.left.length;
       const recoverySequence = cwd.left.sequence;
       // Leave a real readline/ZLE edit pending. File navigation must not

@@ -98,12 +98,12 @@ PS1='$(__dragfm_emit_cwd)'"${PS1-\$ }"
 
 func cwdApplyHook(controlPath string) string {
 	if controlPath == "" {
-		return ""
+		return "__dragfm_apply_cwd(){ return 1; }\n"
 	}
 	// Consume a request before attempting cd. A failed navigation must not
 	// silently take effect on a later prompt if the path is recreated.
 	return `__dragfm_apply_cwd(){
-  [ -r ` + QuoteShellArgument(controlPath) + ` ] || return 0
+  [ -r ` + QuoteShellArgument(controlPath) + ` ] || return 1
   local __dragfm_payload __dragfm_target
   __dragfm_payload=$(command cat ` + QuoteShellArgument(controlPath) + ` 2>/dev/null) || return 0
   command rm -f -- ` + QuoteShellArgument(controlPath) + ` || return 0
@@ -111,12 +111,13 @@ func cwdApplyHook(controlPath string) string {
   case "$__dragfm_target" in
     /*) builtin cd -- "$__dragfm_target" || return 0 ;;
   esac
+  return 0
 }
 `
 }
 
 func bashCWDHook(nonce, controlPath string) string {
-	return cwdApplyHook(controlPath) + `__dragfm_emit_cwd(){ local __dragfm_status=$?; __dragfm_apply_cwd; builtin printf '\033]777;dragfm-cwd=v1;` + nonce + `;'; builtin printf '%s' "$PWD" | command base64; builtin printf '\007'; return "$__dragfm_status"; }
+	return cwdApplyHook(controlPath) + `__dragfm_emit_cwd(){ local __dragfm_status=$? __dragfm_ack=''; if __dragfm_apply_cwd; then __dragfm_ack='cd;'; fi; builtin printf '\033]777;dragfm-cwd=v1;` + nonce + `;%s' "$__dragfm_ack"; builtin printf '%s' "$PWD" | command base64; builtin printf '\007'; return "$__dragfm_status"; }
 if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
   PROMPT_COMMAND+=(__dragfm_emit_cwd)
 else
@@ -126,25 +127,26 @@ fi
 }
 
 func zshCWDHook(nonce, controlPath string) string {
-	return cwdApplyHook(controlPath) + `__dragfm_emit_cwd(){ __dragfm_apply_cwd; builtin printf '\033]777;dragfm-cwd=v1;` + nonce + `;'; builtin printf '%s' "$PWD" | command base64; builtin printf '\007'; }
+	return cwdApplyHook(controlPath) + `__dragfm_emit_cwd(){ local __dragfm_ack=''; if __dragfm_apply_cwd; then __dragfm_ack='cd;'; fi; builtin printf '\033]777;dragfm-cwd=v1;` + nonce + `;%s' "$__dragfm_ack"; builtin printf '%s' "$PWD" | command base64; builtin printf '\007'; }
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd __dragfm_emit_cwd
 `
 }
 
 func fishCWDHook(nonce, controlPath string) string {
-	apply := "function __dragfm_apply_cwd; return 0; end; "
+	apply := "function __dragfm_apply_cwd; return 1; end; "
 	if controlPath != "" {
 		apply = `function __dragfm_apply_cwd
-  test -r ` + QuoteShellArgument(controlPath) + `; or return 0
+  test -r ` + QuoteShellArgument(controlPath) + `; or return 1
   set -l dragfm_payload (command cat ` + QuoteShellArgument(controlPath) + ` 2>/dev/null | string collect); or return 0
   command rm -f -- ` + QuoteShellArgument(controlPath) + `; or return 0
   set -l dragfm_target (string sub -e -1 -- "$dragfm_payload")
   if string match -q '/*' -- "$dragfm_target"
     builtin cd -- "$dragfm_target"
   end
+  return 0
 end
 `
 	}
-	return apply + `function __dragfm_emit_cwd; set -l dragfm_status $status; __dragfm_apply_cwd; printf '\033]777;dragfm-cwd=v1;` + nonce + `;'; printf '%s' "$PWD" | command base64; printf '\007'; return $dragfm_status; end; function __dragfm_prompt --on-event fish_prompt; __dragfm_emit_cwd; end`
+	return apply + `function __dragfm_emit_cwd; set -l dragfm_status $status; set -l dragfm_ack ''; __dragfm_apply_cwd; and set dragfm_ack 'cd;'; printf '\033]777;dragfm-cwd=v1;` + nonce + `;%s' "$dragfm_ack"; printf '%s' "$PWD" | command base64; printf '\007'; return $dragfm_status; end; function __dragfm_prompt --on-event fish_prompt; __dragfm_emit_cwd; end`
 }

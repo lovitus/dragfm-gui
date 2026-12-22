@@ -221,6 +221,29 @@ describe('configuration draft lifetime', () => {
     expect(saved, 'DRAFT_STALE_SAVE').not.toHaveBeenCalled()
   })
 
+  it('distinguishes login eligibility from pair-specific route reuse', async () => {
+    const host = { disabled: false, relayAllowed: true, relayReady: false, lastSuccess: '', lastRTT: 0 }
+    backend.connectionOverview.mockResolvedValue({
+      revision: 'initial', socks: [], relays: [],
+      hosts: [
+        { ...host, id: 'a', name: 'saved' },
+        { ...host, id: 'b', name: 'signed-in', relayReady: true },
+        { ...host, id: 'c', name: 'remembered', relayCached: true },
+        { ...host, id: 'd', name: 'both', relayCached: true, relayReady: true },
+        { ...host, id: 'e', name: 'disabled', disabled: true },
+      ],
+    })
+    render(<ConfigEditor onClose={() => {}} onSaved={() => {}} />)
+    fireEvent.click(screen.getByText('连接、池与缓存'))
+    const saved = await screen.findByRole('article', { name: 'saved' })
+    expect(saved, 'UNVERIFIED_RELAY_LABEL').toHaveTextContent('暂不作为跳板')
+    expect(screen.getByRole('article', { name: 'signed-in' })).toHaveTextContent('本次已登录，可作为跳板候选')
+    expect(screen.getByRole('article', { name: 'remembered' })).toHaveTextContent('仅对已缓存的主机对优先复用')
+    expect(screen.getByRole('article', { name: 'both' })).toHaveTextContent('本次已登录 · 已缓存路线按主机对优先复用')
+    expect(screen.getByRole('article', { name: 'disabled' })).toHaveTextContent('已停用')
+    expect(backend.queueConnectionTest).not.toHaveBeenCalled()
+  })
+
   it('distinguishes an endpoint-only session without changing the saved policy', async () => {
     backend.connectionOverview.mockResolvedValue({
       revision: 'initial', socks: [], relays: [],

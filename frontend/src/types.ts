@@ -96,6 +96,7 @@ export interface ConnectionRow {
   disabled: boolean
   relayAllowed: boolean
   relayReady: boolean
+  relayCached?: boolean
   lastRTT: number
   lastSuccess: string
 }
