@@ -86,6 +86,7 @@ type HistoryEntry struct {
 	StartedAt   time.Time `json:"started_at"`
 	FinishedAt  time.Time `json:"finished_at"`
 	Operation   string    `json:"operation"`
+	Label       string    `json:"label,omitempty"`
 	Source      string    `json:"source"`
 	Destination string    `json:"destination"`
 	Method      string    `json:"method"`

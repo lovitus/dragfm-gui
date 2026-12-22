@@ -280,6 +280,9 @@
       assert(plan.historyIDs.every((id) => restored.history.some((entry) => entry.id === id)), 'history missing after actual process restart');
       assert((await api.JobSnapshot()).length === 0, 'pending work restored after process restart');
       await wait('restored History visible', () => document.querySelectorAll('.history-row').length >= plan.historyIDs.length);
+      const copied = restored.history.find((item) => item.operation.includes('first.bin'));
+      assert(copied?.label?.includes('first.bin') && [...document.querySelectorAll('.history-row strong')].some(
+        (title) => title.title === copied.operation && title.textContent === copied.label), 'restored transfer lost its filename or details');
       checks.push('history restored in a new native process; no pending work restored');
       if (plan.phase === 'changed-key') {
         await wait('changed SSH host key blocked', () => [...document.querySelectorAll('.pane-error')].some((item) => /fingerprint|host.key|指纹/i.test(item.textContent)));
@@ -357,7 +360,7 @@
       await nativeKeys('enter');
       await wait('actual login profile function and variable', () => terminalOutput.left.includes(`\r\nPROFILE=${plan.profileCheck}\r\n`));
       const lastRenderedLine = (which) => [...pane(which).querySelectorAll('.xterm-rows > div')].map((item) => item.textContent.replaceAll('\u00a0', ' ').trimEnd()).filter(Boolean).at(-1);
-      await wait('rendered complete zsh prompt', () => lastRenderedLine('left') === 'NATIVE>');
+      await wait('rendered complete login shell prompt', () => lastRenderedLine('left') === 'NATIVE>');
       checks.push('OS terminal input executes the configured login profile function; complete rendered prompt');
       const beforeArm = cwd.left.sequence;
       await nativeText('native_arm');
@@ -404,7 +407,7 @@
       await wait('fresh unchanged shell prompt reconciles the refused file navigation', () => pathInput('left').value === plan.source &&
         !pane('left').querySelector('.loading-line') && row('left', 'first.bin') && lastRenderedLine('left') === 'NATIVE>');
       terminalRecovery.browserReconciled = true;
-      checks.push('real pending ZLE input refuses cd; original command runs once; fresh unchanged prompt restores browser and complete prompt');
+      checks.push('pending shell edit refuses cd; original command runs once; fresh unchanged prompt restores browser and complete prompt');
       await nativeClick(pane('left').querySelector('.file-viewport'), true);
       for (const theme of ['light', 'dark', 'system']) {
         await nativeKeys('ctrl', 'shift', 't');
@@ -428,6 +431,19 @@
       const second = await drag('second.txt', '复制');
       await wait('Running and Pending simultaneously visible', () => document.querySelector('.running-line strong')?.textContent.includes('first.bin') && document.querySelector('.pending-list')?.textContent.includes('second.txt'));
       assert((await api.JobSnapshot()).filter((item) => item.state === 'running').length === 1, 'more than one job running');
+      // textContent alone also matches the clipped part behind an ellipsis.
+      for (const [selector, job, name] of [['.running-line strong', first, 'first.bin'], ['.pending-list .pending-detail span', second, 'second.txt']]) {
+        const label = document.querySelector(selector);
+        assert(label && label.closest('[title]')?.title === job.description && label.textContent === job.label, 'task lost its full path or short label');
+        const range = document.createRange();
+        const start = label.textContent.indexOf(name);
+        assert(start >= 0, 'missing task filename');
+        range.setStart(label.firstChild, start);
+        range.setEnd(label.firstChild, start + name.length);
+        const rect = range.getBoundingClientRect(), bounds = label.getBoundingClientRect();
+        assert(rect.width > 0 && rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 &&
+          label.contains(document.elementFromPoint(rect.right - 1, rect.top + rect.height / 2)), 'TASK_LABEL_HIDDEN');
+      }
       await native('capture', { label: 'running-and-pending' });
       checks.push('OS directory drag/drop and one Running plus one Pending visible together');
       const pending = await queueCommand('sleep 30; printf pending-should-not-run');
@@ -435,7 +451,7 @@
       // including its selected endpoint, rather than a generic command label.
       const findPendingRow = () => [...document.querySelectorAll('.pending-list .queue-row')].find((item) => item.querySelector('span')?.textContent === pending.description);
       const pendingRow = await wait('pending command rendered', findPendingRow);
-      let pendingCancel = pendingRow.querySelector('button');
+      let pendingCancel = pendingRow.querySelector('button.icon-button');
       const list = document.querySelector('.pending-list');
       const visibility = () => {
         const location = point(pendingCancel);
@@ -458,7 +474,7 @@
       }
       pendingCancellation.stateBeforeClick = (await api.JobSnapshot()).find((item) => item.id === pending.id)?.state;
       assert(pendingCancellation.stateBeforeClick === 'pending', 'cancel target is no longer Pending; cannot count this as queued cancellation');
-      pendingCancel = findPendingRow()?.querySelector('button');
+      pendingCancel = findPendingRow()?.querySelector('button.icon-button');
       pendingCancellation.beforeClick = visibility();
       await nativeClick(pendingCancel);
       pendingCancellation.trustedClick = true;

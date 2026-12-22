@@ -45,6 +45,7 @@ export default function TaskPane({ jobs, activity, history, activePane, onComman
   const [now, setNow] = useState(Date.now())
   const [viewedID, setViewedID] = useState<string>()
   const [view, setView] = useState<'output' | 'events'>()
+  const showDetails = (id: string) => { setViewedID(id); setView('output') }
   const logRef = useRef<HTMLDivElement>(null)
   const followOutput = useRef(true)
   const running = jobs.find((job) => job.state === 'running')
@@ -89,7 +90,7 @@ export default function TaskPane({ jobs, activity, history, activePane, onComman
         <span>等待 {pending.length} · 历史 {history.length}</span>
       </header>
       <section className="running-block">
-        <div className="running-line"><strong title={running?.description}>{running?.description || '没有运行中的任务'}</strong>{running && <button className="icon-button danger" title="取消任务" onClick={() => onCancel(running.id)}><Icon name="stop" /></button>}</div>
+        <div className="running-line"><strong title={running?.description} aria-label={running?.description}>{running ? running.label || running.description : '没有运行中的任务'}</strong>{running && <button className="icon-button danger" title="取消任务" onClick={() => onCancel(running.id)}><Icon name="stop" /></button>}</div>
         <div className={`progress-track ${unknownProgress ? 'indeterminate' : ''}`} aria-label={running ? unknownProgress ? '任务正在进行，当前阶段不提供完成百分比' : `任务进度 ${percentage}%` : '没有运行中的任务'}><span style={{ width: unknownProgress ? '32%' : `${percentage}%` }} /></div>
         <div className="running-meta">
           <strong>{running ? unknownProgress ? isCommand ? '执行中' : running.method ? '传输中' : '处理中' : `${percentage}%` : '—'}</strong>
@@ -115,13 +116,13 @@ export default function TaskPane({ jobs, activity, history, activePane, onComman
           <section className="queue-section">
             <header><strong>Pending</strong><span>{pending.length}</span></header>
             <div className="queue-list pending-list">
-              {pending.length ? pending.map((job) => <div className="queue-row" key={job.id}><span title={job.description}>{job.description}</span><button className="icon-button" title="取消等待任务" onClick={() => onCancel(job.id)}><Icon name="close" /></button></div>) : <div className="empty-state">当前没有等待任务；正在执行的任务不计入 Pending</div>}
+              {pending.length ? pending.map((job) => <div className="queue-row" key={job.id}><button type="button" className="pending-detail" title={job.description} aria-label={`查看任务详情：${job.description}`} aria-pressed={viewedID === job.id} onClick={() => showDetails(job.id)}><span>{job.label || job.description}</span></button><button className="icon-button" title="取消等待任务" onClick={() => onCancel(job.id)}><Icon name="close" /></button></div>) : <div className="empty-state">当前没有等待任务；正在执行的任务不计入 Pending</div>}
             </div>
           </section>
           <section className="queue-section history-section">
             <header><strong>History</strong><span>{history.length}</span></header>
             <div className="queue-list history-list">
-              {history.length ? history.slice().reverse().map((item) => <button type="button" className={`history-row ${item.success ? 'success' : item.state === 'cancelled' ? 'cancelled' : 'failure'}`} key={item.id} aria-label={`查看任务详情：${item.operation}`} aria-pressed={viewedID === item.id} onClick={() => { setViewedID(item.id); setView('output') }}><Icon name={item.success ? 'check' : item.state === 'cancelled' ? 'stop' : 'alert'} /><div><strong title={item.operation}>{item.operation}</strong><span title={item.message}>{eventTime(item.finishedAt)} · {item.state === 'cancelled' ? '已取消 · ' : ''}{item.message}</span></div></button>) : <div className="empty-state">任务完成、失败或取消后会出现在这里</div>}
+              {history.length ? history.slice().reverse().map((item) => <button type="button" className={`history-row ${item.success ? 'success' : item.state === 'cancelled' ? 'cancelled' : 'failure'}`} key={item.id} aria-label={`查看任务详情：${item.operation}`} aria-pressed={viewedID === item.id} onClick={() => showDetails(item.id)}><Icon name={item.success ? 'check' : item.state === 'cancelled' ? 'stop' : 'alert'} /><div><strong title={item.operation}>{item.label || item.operation}</strong><span title={item.message}>{eventTime(item.finishedAt)} · {item.state === 'cancelled' ? '已取消 · ' : ''}{item.message}</span></div></button>) : <div className="empty-state">任务完成、失败或取消后会出现在这里</div>}
             </div>
           </section>
         </div>

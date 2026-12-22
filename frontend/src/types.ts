@@ -58,6 +58,7 @@ export interface JobUpdate {
   id: string
   state: 'pending' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   description: string
+  label?: string
   message: string
   output?: string
   progress: number
@@ -77,6 +78,7 @@ export interface JobUpdate {
 export interface HistoryEntry {
   id: string
   operation: string
+  label?: string
   success: boolean
   message: string
   output?: string

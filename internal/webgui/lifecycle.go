@@ -46,6 +46,7 @@ func (a *App) submitFor(generation uint64, job jobs.Job, bound ...*paneState) (s
 	settings := a.snapshotSettingsLocked()
 	run := job.Run
 	job.Description = settings.redact(job.Description)
+	job.Label = settings.redact(job.Label)
 	job.Run = func(ctx context.Context, emit func(jobs.Update)) (err error) {
 		defer func() {
 			if value := recover(); value != nil {

@@ -6,6 +6,7 @@ import TerminalPane from './TerminalPane'
 export interface PaneModel {
   listing: DirectoryListing
   loading: boolean
+  refreshingLocation?: boolean
   requestedPath?: string
   error: string
   selected?: FileEntry

@@ -31,6 +31,7 @@ type BootstrapModel struct {
 type HistoryEntryModel struct {
 	ID         string `json:"id"`
 	Operation  string `json:"operation"`
+	Label      string `json:"label,omitempty"`
 	Success    bool   `json:"success"`
 	Message    string `json:"message"`
 	Method     string `json:"method,omitempty"`
@@ -81,6 +82,7 @@ type JobUpdateModel struct {
 	ID            string  `json:"id"`
 	State         string  `json:"state"`
 	Description   string  `json:"description"`
+	Label         string  `json:"label,omitempty"`
 	Message       string  `json:"message"`
 	Output        string  `json:"output,omitempty"`
 	Progress      float64 `json:"progress"`

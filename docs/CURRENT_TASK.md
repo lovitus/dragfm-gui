@@ -1,5 +1,13 @@
 # Issue #3 当前交付游标
 
+## 2026-12-22 任务栏和连续命令验收
+
+- 当前候选以 [PR #4](https://github.com/lovitus/dragfm-gui/pull/4) 分支记录的提交为准。对应运行、成品摘要和本机结果回填到 [验收记录](https://github.com/lovitus/dragfm-gui/pull/4#issuecomment-7934074472)，按提交及运行次数区分。继续只构建 macOS arm64。
+- `0db4ba6` 的 [50958124365](https://github.com/lovitus/dragfm-gui/actions/runs/50958124365) 通过全部八项作业。核对过收据与签名的 arm64 成品 SHA-256 为 `4ddf907919bd0b785e5d37ea11e19e07f88a8c80ca170531d46602e44380a5eb`。该版本本机隔离验收通过目录切换失败恢复、后续命令刷新、双向 cwd、Backspace、目录拖放、冲突取消、队列、重启历史、zsh 登录环境和连接状态。截图中长路径挤掉文件名，多次导航后的提示符仍需单独核对。
+- `8e5409e` 的 [50963377981](https://github.com/lovitus/dragfm-gui/actions/runs/50963377981) 通过 hosted 验收，未完成本机验收。它从描述反推文件名，会误解含冒号的主机名及 POSIX 反斜杠。后续 `c1f882d` 的 [50969417477](https://github.com/lovitus/dragfm-gui/actions/runs/50969417477) 第一次在传输完成后拒绝了发往右栏的命令。第二次仅重跑失败作业，原生通过但打包拒绝跨次数的源码收据。两次结果均不能作为成品通过证据。
+- 本批从端点路径生成脱敏短标题，保留完整描述，区分查看详情与取消。命令仅在已绑定的同一目录自动刷新时继续受理，完成通知重叠时合并补读。首次加载、导航、换主机及加载失败仍阻止提交。旧版对照要求实际出现命令未受理和任务标题不可见两项行为差异。
+- 本批私有证据沿用下方目录，外盘批次为 `dragfm-gui/issue3-cwd-recovery`。下一步核对同次 hosted 对照、原生和解包验收，再用同一成品在新隔离目录复验并回填 [Issue #3 分项](https://github.com/lovitus/dragfm-gui/issues/3#issuecomment-7934283602)。
+
 ## 2026-12-22 终端目录确认与连接状态
 
 - 本批从 `140408f` 继续。旧版 [50758326220](https://github.com/lovitus/dragfm-gui/actions/runs/50758326220) 的 8 项作业成功，合并引用 `4fcaaef` 的树与候选一致。归档、解包成品和收据复核一致，macOS arm64 二进制 SHA-256 为 `79a2af7b9caa0f40811c8e0622ec1fa666709b4d906068b5ce1fc76da250cf14`。上轮隔离验收涵盖双 PTY、Backspace、拖入目录、覆盖取消、复制、排队和取消。重启恢复只在 hosted 核对过。
@@ -7,7 +15,7 @@
 - 连接页分别展示停用、仅端点、未登录、本次登录、按主机对缓存及二者同时成立的状态。未修改连接选择策略。原有遮罩旧版对照曾因父提交不符直接退出，不能计为本次红例。移除已结束的历史对照入口，保留正向回归和 Apple Bash 登录检查。
 - [50951464753](https://github.com/lovitus/dragfm-gui/actions/runs/50951464753) 的 `f56c517` 对照已命中 Bash、Fish、Zsh 的 `CD_FALSE_SUCCESS` 和连接页的 `UNVERIFIED_RELAY_LABEL`。原测试只要求写入成功，本次补查实际切换结果，保留目录重建后不自动跳转的断言并验证显式重试。前端 115 项、Go 常规 423 和竞态 422 项通过记录。首次 Mac 作业因 hosted 容量未获机器，第二次同一运行已通过原生窗口、下一条命令刷新和真实登录前后状态。打包拒绝了有高危公告的开发依赖 parse5 8.0.1，未生成分发包。
 - 保留该次证据，移除已执行的临时对照入口。依照 jsdom 已允许的版本更新锁文件至 parse5 8.1.1 和其必需的 entities 9.0.0。保持原安全检查和所有正向回归。分发及解包验收必须取自修订后的同一提交、同次运行。
-- 本批沿用下方私有目录，旧版隔离记录位于其 `.dragfm-native-cwd-old-*` 子目录。新成品目录为外盘 `dragfm-gui/issue3-cwd-recovery`。唯一下一步是按本提交核对 hosted 对照、回归和成品收据，使用相同摘要复验旧版失败场景与重启，按 Issue #3 逐项回填证据。后续收据按本提交在 PR #4 和 Issue #3 记录。
+- 本批沿用下方私有目录，旧版隔离记录位于其 `.dragfm-native-cwd-old-*` 子目录。新成品目录为外盘 `dragfm-gui/issue3-cwd-recovery`。该轮验收结论见上方 `0db4ba6` 记录。
 
 ## 选择性恢复范围
 

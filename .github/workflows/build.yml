@@ -81,6 +81,24 @@ jobs:
           test "${status:-0}" -le 1
       # Run 50951464753 recorded the three failed cd acknowledgements and SSH
       # eligibility contrast. The positive suites below retain all four cases.
+      - name: Verify the command refresh and clipped task label regressions on 0db4ba6
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.before == 'c1f882db0edbab54c829e5597b356dae358bbb9a'
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=0db4ba6f7234f961cd1d8f7e63ce2465ce9d578e
+          fixture=$(mktemp -d "$RUNNER_TEMP/task-contrast.XXXXXXXX")
+          git archive "$baseline" frontend | tar -x -C "$fixture"
+          cp frontend/src/components/{WorkspaceNavigation,TaskPane}.test.tsx "$fixture/frontend/src/components/"
+          ln -s "$PWD/frontend/node_modules" "$fixture/frontend/node_modules"
+          cd "$fixture/frontend"
+          result=0
+          npm test -- src/components/{WorkspaceNavigation,TaskPane}.test.tsx -t 'accepts one bound command|shows file labels' \
+            --reporter=json --outputFile="$RUNNER_TEMP/task-contrast.json" || result=$?
+          test "$result" = 1
+          jq -e '[.testResults[].assertionResults[] | select(.status == "failed") | .failureMessages | join(" ")] |
+            length == 2 and any(contains("COMMAND_BLOCKED_BY_REFRESH")) and any(contains("TASK_LABEL_HIDDEN"))' "$RUNNER_TEMP/task-contrast.json"
+          echo '0db4ba6 rejected command submission during refresh and hid file labels. Both designated failures observed.' >> "$GITHUB_STEP_SUMMARY"
       - name: Test frontend
         shell: bash
         run: |
@@ -150,7 +168,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/dragfm-native-python"
           "$RUNNER_TEMP/dragfm-native-python/bin/python" -m pip install PyAutoGUI==0.9.54 pyobjc-framework-ApplicationServices==12.2.2
-      # 97bf recorded actual ZLE refusal/recovery red and current green.
+      # The current Mac exercise uses Apple Bash for edited-input recovery.
       # The full native suite below still exercises that exact user flow.
       # 713e168 recorded the designated CSS containment failure; keep its
       # permanent geometry/OS-input checks without repeating that withdrawal.

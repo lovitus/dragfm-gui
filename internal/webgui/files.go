@@ -74,10 +74,7 @@ func (a *App) PrepareDrop(sourcePane PaneID, sourcePath string, destinationPane 
 	if errors.Is(err, fs.ErrPermission) {
 		// Preview must not elevate or mislabel an inaccessible item as absent.
 		// The queued job will ask about this exact source before reading it.
-		entry.Name = filepath.Base(sourcePath)
-		if _, remote := source.endpoint.(*endpoint.Remote); remote {
-			entry.Name = path.Base(sourcePath)
-		}
+		entry.Name = fileBase(source.endpoint, sourcePath)
 	}
 	destinationDirectory, err = destination.endpoint.Abs(context.Background(), destinationDirectory)
 	if err != nil {
@@ -96,6 +93,14 @@ func (a *App) PrepareDrop(sourcePane PaneID, sourcePath string, destinationPane 
 		return DropPreview{}, errStaleJobBinding
 	}
 	return DropPreview{SourcePane: sourcePane, DestinationPane: destinationPane, SourceConnectionID: source.connection, DestinationConnectionID: destination.connection, SourcePath: sourcePath, DestinationDirectory: destinationDirectory, TargetPath: target, Name: entry.Name, Conflict: conflict}, nil
+}
+
+// Remote names use POSIX separators even on a Windows controller.
+func fileBase(ep endpoint.Endpoint, target string) string {
+	if _, remote := ep.(*endpoint.Remote); remote {
+		return path.Base(target)
+	}
+	return filepath.Base(target)
 }
 
 func (a *App) QueueTransfer(request TransferRequest) (string, error) {
@@ -123,7 +128,8 @@ func (a *App) QueueTransfer(request TransferRequest) (string, error) {
 		verb = "移动"
 	}
 	description := fmt.Sprintf("%s · %s:%s → %s:%s", verb, source.name, request.SourcePath, destination.name, request.TargetPath)
-	return a.submitFor(source.generation, jobs.Job{Description: description, Run: func(ctx context.Context, emit func(jobs.Update)) (retErr error) {
+	label := fmt.Sprintf("%s · %s · %s → %s", verb, fileBase(source.endpoint, request.SourcePath), source.name, destination.name)
+	return a.submitFor(source.generation, jobs.Job{Description: description, Label: label, Run: func(ctx context.Context, emit func(jobs.Update)) (retErr error) {
 		jobSource, jobDestination := source.endpoint, destination.endpoint
 		for _, side := range []struct {
 			label string
@@ -277,7 +283,7 @@ func (a *App) QueueDelete(paneID PaneID, target string, recursive bool, expected
 	if version == "" {
 		return "", errors.New("请重新确认删除目标")
 	}
-	return a.submitFor(pane.generation, jobs.Job{Description: "删除 · " + pane.name + ":" + target, Run: func(ctx context.Context, emit func(jobs.Update)) error {
+	return a.submitFor(pane.generation, jobs.Job{Description: "删除 · " + pane.name + ":" + target, Label: "删除 · " + fileBase(pane.endpoint, target) + " · " + pane.name, Run: func(ctx context.Context, emit func(jobs.Update)) error {
 		return withFileEndpoint(ctx, pane.endpoint, func(view endpoint.Endpoint) error {
 			emit(jobs.Update{Stage: "verify", Message: "正在核对删除目标"})
 			item, current, err := deletionVersion(ctx, view, target, expectedConnection)
@@ -305,7 +311,7 @@ func (a *App) QueueHash(paneID PaneID, target string, expectedConnection uint64)
 	if err != nil {
 		return "", err
 	}
-	return a.submitFor(pane.generation, jobs.Job{Description: "SHA-256 · " + pane.name + ":" + target, Run: func(ctx context.Context, emit func(jobs.Update)) error {
+	return a.submitFor(pane.generation, jobs.Job{Description: "SHA-256 · " + pane.name + ":" + target, Label: "SHA-256 · " + fileBase(pane.endpoint, target) + " · " + pane.name, Run: func(ctx context.Context, emit func(jobs.Update)) error {
 		var manifest transfer.Manifest
 		err := withFileEndpoint(ctx, pane.endpoint, func(view endpoint.Endpoint) error {
 			var snapshotErr error
@@ -320,7 +326,7 @@ func (a *App) QueueHash(paneID PaneID, target string, expectedConnection uint64)
 			if item.SHA256 != "" {
 				name := item.Relative
 				if name == "" {
-					name = filepath.Base(target)
+					name = fileBase(pane.endpoint, target)
 				}
 				lines = append(lines, item.SHA256+"  "+name)
 			}

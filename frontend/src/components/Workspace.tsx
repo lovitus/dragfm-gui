@@ -62,6 +62,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
   const revisions = useRef<Record<PaneID, number>>({ left: 0, right: 0 })
   const cwdGates = useRef({ left: new CWDGate(), right: new CWDGate() })
   const listingInFlight = useRef<Record<PaneID, boolean>>({ left: false, right: false })
+  const refreshAgain = useRef({ left: false, right: false })
   const switching = useRef<Record<PaneID, boolean>>({ left: false, right: false })
   const latestShellCWD = useRef<Partial<Record<PaneID, { connectionID: number; path: string }>>>({})
   const [jobs, setJobs] = useState<JobUpdate[]>([])
@@ -131,7 +132,12 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
     // the old, still-rendered directory while its request is in flight. A
     // manual refresh is explicit user intent, so it supersedes an automatic
     // refresh and gets its own revision instead of silently doing nothing.
-    if (path === undefined && endpoint === undefined && listingInFlight.current[pane] && !force) return
+    const automatic = path === undefined && endpoint === undefined && !force
+    if (automatic && listingInFlight.current[pane]) {
+      if (modelsRef.current[pane].refreshingLocation) refreshAgain.current[pane] = true
+      return
+    }
+    refreshAgain.current[pane] = false
     const userNavigation = !fromTerminal && (path !== undefined || endpoint !== undefined)
     const navigationID = userNavigation ? cwdGates.current[pane].begin() : cwdGates.current[pane].current
     if (userNavigation) {
@@ -141,29 +147,42 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
     }
     listingInFlight.current[pane] = true
     const current = modelsRef.current[pane]
-    const revision = ++revisions.current[pane]
+    let revision = ++revisions.current[pane]
     const requestedPath = path || current.listing.path
     const requestedEndpoint = endpoint || current.listing.endpoint
-    modelsRef.current = { ...modelsRef.current, [pane]: { ...current, requestedPath, loading: true, error: '', selected: preserveSelection ? current.selected : undefined } }
-    setModels((old) => ({ ...old, [pane]: { ...old[pane], requestedPath, loading: true, error: '', selected: preserveSelection ? old[pane].selected : undefined } }))
+    // A completion or unchanged prompt only refreshes the directory contents.
+    // Keep the displayed command binding, never a file selection, usable.
+    const refreshingLocation = automatic && paneReady(current)
+    const loadingState = { requestedPath, loading: true, refreshingLocation, error: '' }
+    modelsRef.current = { ...modelsRef.current, [pane]: { ...current, ...loadingState, selected: preserveSelection ? current.selected : undefined } }
+    setModels((old) => ({ ...old, [pane]: { ...old[pane], ...loadingState, selected: preserveSelection ? old[pane].selected : undefined } }))
     try {
-      const listing = await api.list(pane, requestedEndpoint, requestedPath, revision)
-      if (revision !== revisions.current[pane]) return
-      if (userNavigation) cwdGates.current[pane].resolve(listing.path, current.listing.path)
-      // Publish the authoritative location before React commits its render;
-      // a prompt/refresh arriving in that interval must not reload the old path.
-      modelsRef.current = { ...modelsRef.current, [pane]: { ...modelsRef.current[pane], listing, navigationID, selected: preserveSelection ? modelsRef.current[pane].selected : undefined } }
-      setModels((old) => {
-        // Preserve the latest selection, including a click made while this
-        // background listing was pending. Never retain a deleted/stale entry.
-        const sameDirectory = old[pane].listing.path === listing.path && old[pane].listing.endpoint === listing.endpoint
-        const selected = preserveSelection && sameDirectory ? listing.entries.find((entry) => entry.path === old[pane].selected?.path) : undefined
-        return { ...old, [pane]: { listing, selected, navigationID, loading: false, error: '' } }
-      })
+      for (;;) {
+        const listing = await api.list(pane, requestedEndpoint, requestedPath, revision)
+        if (revision !== revisions.current[pane]) return
+        if (userNavigation) cwdGates.current[pane].resolve(listing.path, current.listing.path)
+        // Publish each snapshot even if a second completion arrived during
+        // this read. Only a stable, unchanged location may need a follow-up.
+        const again = refreshingLocation && refreshAgain.current[pane] &&
+          listing.connectionID === current.listing.connectionID && listing.path === requestedPath
+        const publish = (previous: PaneModel): PaneModel => {
+          const sameDirectory = previous.listing.path === listing.path && previous.listing.connectionID === listing.connectionID
+          const selected = preserveSelection && sameDirectory ? listing.entries.find((entry) => entry.path === previous.selected?.path) : undefined
+          return { listing, selected, navigationID, loading: again, refreshingLocation: again, error: '' }
+        }
+        // Prompt events can arrive before React commits the new location.
+        modelsRef.current = { ...modelsRef.current, [pane]: publish(modelsRef.current[pane]) }
+        setModels((old) => ({ ...old, [pane]: publish(old[pane]) }))
+        if (!again) break
+        refreshAgain.current[pane] = false
+        revision = ++revisions.current[pane]
+      }
     } catch (reason) {
       if (revision !== revisions.current[pane]) return
       if (userNavigation) cwdGates.current[pane].clear(navigationID)
-      setModels((old) => ({ ...old, [pane]: { ...old[pane], loading: false, error: String(reason) } }))
+      const failure = { loading: false, refreshingLocation: false, error: String(reason) }
+      modelsRef.current = { ...modelsRef.current, [pane]: { ...modelsRef.current[pane], ...failure } }
+      setModels((old) => ({ ...old, [pane]: { ...old[pane], ...failure } }))
     } finally {
       if (revision === revisions.current[pane]) listingInFlight.current[pane] = false
     }
@@ -261,8 +280,9 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
     listingInFlight.current[pane] = true
     const peer: PaneID = pane === 'left' ? 'right' : 'left'
     const revision = ++revisions.current[pane]
-    modelsRef.current = { ...modelsRef.current, [pane]: { ...modelsRef.current[pane], requestedPath: undefined, selected: undefined, loading: true, error: '' } }
-    setModels((old) => ({ ...old, [pane]: { ...old[pane], requestedPath: undefined, selected: undefined, loading: true, error: '' } }))
+    const connecting = { requestedPath: undefined, selected: undefined, loading: true, refreshingLocation: false, error: '' }
+    modelsRef.current = { ...modelsRef.current, [pane]: { ...modelsRef.current[pane], ...connecting } }
+    setModels((old) => ({ ...old, [pane]: { ...old[pane], ...connecting } }))
     try {
       const listing = await api.changeEndpoint(pane, endpoint, modelsRef.current[peer].listing.endpoint, revision)
       if (revision !== revisions.current[pane]) return
@@ -371,7 +391,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
     const request = { ...dropPreview, move, overwrite: dropPreview.conflict }
     if (await runAction(() => api.queueTransfer(request))) setDropPreview(null)
   }
-  const currentHistory: HistoryEntry[] = jobs.filter((job) => ['succeeded', 'failed', 'cancelled'].includes(job.state)).map((job) => ({ id: job.id, operation: job.description, success: job.state === 'succeeded', message: job.message, output: job.output, method: job.method, state: job.state, finishedAt: job.finishedAt || '' }))
+  const currentHistory: HistoryEntry[] = jobs.filter((job) => ['succeeded', 'failed', 'cancelled'].includes(job.state)).map((job) => ({ id: job.id, operation: job.description, label: job.label, success: job.state === 'succeeded', message: job.message, output: job.output, method: job.method, state: job.state, finishedAt: job.finishedAt || '' }))
   const currentIDs = new Set(currentHistory.map((item) => item.id))
   const history = [...bootstrap.history.filter((item) => !currentIDs.has(item.id)), ...currentHistory]
   const select = (pane: PaneID, entry?: FileEntry) => setModels((old) => ({ ...old, [pane]: { ...old[pane], selected: entry } }))
@@ -425,9 +445,14 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: { 
         />)}
         <TaskPane jobs={jobs} activity={activity} history={history} activePane={activePane} onCommand={(target, command) => runAction(() => {
           if (target === '控制机') return api.queueCommand(target, command, 0, '')
-          const model = modelsRef.current[target === '左栏' ? 'left' : 'right']
-          if (!paneReady(model)) throw new Error('文件栏尚未就绪，请等待连接或刷新后再提交命令')
-          return api.queueCommand(target, command, model.listing.connectionID!, model.listing.path)
+          const pane = target === '左栏' ? 'left' : 'right'
+          const model = modelsRef.current[pane]
+          const { connectionID, path } = models[pane].listing
+          if (!connectionID || connectionID !== model.listing.connectionID || path !== model.listing.path ||
+              switching.current[pane] || model.error || (model.loading && !model.refreshingLocation)) {
+            throw new Error('文件栏尚未就绪，请等待连接或刷新后再提交命令')
+          }
+          return api.queueCommand(target, command, connectionID, path)
         })} onCancel={(id) => void runAction(() => api.cancelJob(id))} />
       </main>
       {drag && <div className="drag-ghost" style={{ transform: `translate(${drag.x + 14}px, ${drag.y + 12}px)` }}><Icon name={drag.entry.directory ? 'folder' : 'file'} /><span>{drag.entry.name}</span>{dropTarget && <small>放入 {dropTarget.directory}</small>}</div>}

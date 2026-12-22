@@ -12,6 +12,21 @@ const base: JobUpdate = {
 describe('TaskPane status ledger', () => {
   afterEach(cleanup)
 
+  it('shows file labels and opens full pending and restored details without cancelling', () => {
+    const running = { ...base, description: '复制 · long:host:/a/b/first.bin → B:/archive/first.bin', label: '复制 · first.bin · long:host → B' }
+    const pending: JobUpdate = { ...base, id: 'pending', state: 'pending', description: '移动 · A:/a/part\\two → B:/b/part\\two', label: '移动 · part\\two · A → B' }
+    const saved = { id: 'old', operation: '删除 · A:/deep/old.txt', label: '删除 · old.txt · A', success: true, message: '已删除', finishedAt: new Date().toISOString() }
+    const cancel = vi.fn()
+    render(<TaskPane jobs={[running, pending]} activity={[]} history={[saved]} activePane="left" onCommand={vi.fn()} onCancel={cancel} />)
+    expect(screen.getByTitle(running.description).textContent, 'TASK_LABEL_HIDDEN').toBe(running.label)
+    expect(screen.getByTitle(pending.description)).toHaveTextContent(pending.label!)
+    fireEvent.click(screen.getByTitle(pending.description))
+    expect(screen.getByRole('log', { name: '命令输出' })).toHaveTextContent(pending.description)
+    expect(cancel).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByText(saved.label))
+    expect(screen.getByRole('log', { name: '命令输出' })).toHaveTextContent(saved.operation)
+  })
+
   it('keeps Pending and History visible at the same time and explains running semantics', () => {
     const pending: JobUpdate = { ...base, id: 'pending', state: 'pending', description: '移动 · queued', indeterminate: false }
     const history: HistoryEntry[] = [{ id: 'done', operation: '复制 · finished', success: true, message: '完成并校验', finishedAt: new Date().toISOString() }]

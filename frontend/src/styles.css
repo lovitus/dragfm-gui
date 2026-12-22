@@ -171,7 +171,10 @@ select { appearance: none; padding-right: 23px; background-image: linear-gradien
 .queue-section > header span { display: inline-grid; place-items: center; min-width: 17px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--surface); color: var(--accent); font-size: 9px; }
 .queue-list { min-width: 0; min-height: 0; flex: 1; overflow: auto; padding: 4px 7px; }
 .queue-row, .history-row { min-width: 0; max-width: 100%; min-height: 30px; display: flex; align-items: center; gap: 7px; padding: 4px; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); font-size: 10.5px; }
-.queue-row > span { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pending-detail { min-width: 0; flex: 1; padding: 3px 0; border: 0; background: transparent; font: inherit; color: inherit; text-align: left; }
+.pending-detail span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pending-detail:hover, .pending-detail[aria-pressed="true"] { color: var(--accent); }
+.queue-row .icon-button, .running-line .icon-button { flex: none; }
 .queue-row .icon-button { width: 22px; height: 22px; }
 .history-row svg { width: 13px; height: 13px; color: var(--muted); }
 .history-row.success svg { color: #368149; }

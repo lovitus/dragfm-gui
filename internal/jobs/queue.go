@@ -22,11 +22,13 @@ const (
 type Job struct {
 	ID          string
 	Description string
+	Label       string
 	Run         func(context.Context, func(Update)) error
 }
 
 type Update struct {
 	ID, Description, Message string
+	Label                    string
 	Output                   string // Complete, sanitized, bounded transcript tail (not a delta).
 	State                    State
 	Revision                 uint64
@@ -111,7 +113,7 @@ func (q *Queue) Submit(job Job) (string, error) {
 		return "", fmt.Errorf("duplicate job ID %q", job.ID)
 	}
 	q.pending = append(q.pending, job)
-	q.recordLocked(Update{ID: job.ID, Description: job.Description, State: Pending})
+	q.recordLocked(Update{ID: job.ID, Description: job.Description, Label: job.Label, State: Pending})
 	signal(q.wake)
 	return job.ID, nil
 }
@@ -136,7 +138,7 @@ func (q *Queue) Cancel(id string) bool {
 }
 
 func cancelledUpdate(job Job) Update {
-	return Update{ID: job.ID, Description: job.Description, State: Cancelled, Message: "已取消", FinishedAt: time.Now()}
+	return Update{ID: job.ID, Description: job.Description, Label: job.Label, State: Cancelled, Message: "已取消", FinishedAt: time.Now()}
 }
 
 func (q *Queue) cancelAllLocked() {
@@ -243,7 +245,7 @@ func (q *Queue) loop() {
 		// Removal from Pending and registration as Running are atomic: Cancel
 		// can never fall into the gap between these states.
 		q.running, q.runCancel = job.ID, cancel
-		q.recordLocked(Update{ID: job.ID, Description: job.Description, State: Running,
+		q.recordLocked(Update{ID: job.ID, Description: job.Description, Label: job.Label, State: Running,
 			Indeterminate: true, Stage: "starting", StartedAt: time.Now()})
 		q.mu.Unlock()
 		q.execute(ctx, job)
@@ -259,7 +261,7 @@ func (q *Queue) execute(ctx context.Context, job Job) {
 			return // Ignore a late callback after the runner has finished.
 		}
 		last := q.latest[job.ID]
-		update.ID, update.Description, update.State = job.ID, job.Description, Running
+		update.ID, update.Description, update.Label, update.State = job.ID, job.Description, job.Label, Running
 		update.StartedAt = last.StartedAt
 		if update.Message == "" {
 			update.Message = last.Message

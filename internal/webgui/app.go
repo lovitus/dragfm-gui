@@ -238,7 +238,7 @@ func (a *App) Bootstrap() (BootstrapModel, error) {
 	}
 	history := make([]HistoryEntryModel, 0, len(a.document.History))
 	for _, item := range a.document.History {
-		history = append(history, HistoryEntryModel{ID: item.ID, Operation: a.redactKnownLocked(item.Operation), Success: item.Success, Message: a.redactKnownLocked(item.Message), Method: a.redactKnownLocked(item.Method), State: item.State, Output: a.redactKnownLocked(item.Output), FinishedAt: timestamp(item.FinishedAt)})
+		history = append(history, HistoryEntryModel{ID: item.ID, Operation: a.redactKnownLocked(item.Operation), Label: a.redactKnownLocked(item.Label), Success: item.Success, Message: a.redactKnownLocked(item.Message), Method: a.redactKnownLocked(item.Method), State: item.State, Output: a.redactKnownLocked(item.Output), FinishedAt: timestamp(item.FinishedAt)})
 	}
 	return BootstrapModel{Unlocked: true, Hosts: hosts, LeftEndpoint: leftEndpoint, RightEndpoint: rightEndpoint, LeftPath: leftPath, RightPath: rightPath, Theme: theme, History: history}, nil
 }
@@ -439,7 +439,7 @@ func (a *App) jobModel(update jobs.Update) JobUpdateModel {
 }
 
 func (a *App) jobModelLocked(update jobs.Update) JobUpdateModel {
-	return JobUpdateModel{ID: update.ID, Revision: update.Revision, State: string(update.State), Description: a.redactKnownLocked(update.Description), Message: a.redactKnownLocked(update.Message), Output: a.redactKnownLocked(update.Output), Progress: update.Progress, ProgressKnown: update.ProgressKnown, Indeterminate: update.Indeterminate, Stage: a.redactKnownLocked(update.Stage), Method: a.redactKnownLocked(update.Method), BytesDone: update.BytesDone, BytesTotal: update.BytesTotal, FilesDone: update.FilesDone, FilesTotal: update.FilesTotal, StartedAt: timestamp(update.StartedAt), FinishedAt: timestamp(update.FinishedAt)}
+	return JobUpdateModel{ID: update.ID, Revision: update.Revision, State: string(update.State), Description: a.redactKnownLocked(update.Description), Label: a.redactKnownLocked(update.Label), Message: a.redactKnownLocked(update.Message), Output: a.redactKnownLocked(update.Output), Progress: update.Progress, ProgressKnown: update.ProgressKnown, Indeterminate: update.Indeterminate, Stage: a.redactKnownLocked(update.Stage), Method: a.redactKnownLocked(update.Method), BytesDone: update.BytesDone, BytesTotal: update.BytesTotal, FilesDone: update.FilesDone, FilesTotal: update.FilesTotal, StartedAt: timestamp(update.StartedAt), FinishedAt: timestamp(update.FinishedAt)}
 }
 
 func (a *App) recordHistory(queue *jobs.Queue, update jobs.Update) {
@@ -457,7 +457,7 @@ func (a *App) recordHistory(queue *jobs.Queue, update jobs.Update) {
 			return
 		}
 	}
-	a.document.History = append(a.document.History, appconfig.HistoryEntry{ID: update.ID, StartedAt: update.StartedAt, FinishedAt: update.FinishedAt, Operation: model.Description, Success: update.State == jobs.Succeeded, Message: model.Message, Method: model.Method, State: model.State, Output: historyOutput(model.Output)})
+	a.document.History = append(a.document.History, appconfig.HistoryEntry{ID: update.ID, StartedAt: update.StartedAt, FinishedAt: update.FinishedAt, Operation: model.Description, Label: model.Label, Success: update.State == jobs.Succeeded, Message: model.Message, Method: model.Method, State: model.State, Output: historyOutput(model.Output)})
 	if len(a.document.History) > 500 {
 		a.document.History = append([]appconfig.HistoryEntry(nil), a.document.History[len(a.document.History)-500:]...)
 	}
