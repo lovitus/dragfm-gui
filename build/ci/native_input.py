@@ -127,7 +127,11 @@ class NativeInput:
         if process.poll() is not None:
             raise RuntimeError('native input target process exited')
         activated = False
-        if self.focused_pid() != process.pid:
+        # Before activation on macOS 26, no application may hold keyboard focus
+        # right after the prior fixture process quits (kAXErrorNoValue/-25212).
+        # Treat only that pre-activation absence as "not focused yet"; keep the
+        # post-activation focus verification strict.
+        if self.focused_pid(allow_none=True) != process.pid:
             # NS is needed only to request activation. A live AX keyboard
             # recipient does not need an unused NS activation object to exist.
             # Missing AX identity still fails; NS never substitutes for it.
@@ -136,7 +140,7 @@ class NativeInput:
                 raise RuntimeError('native acceptance application is unavailable for activation')
             activated = True
             application.activateWithOptions_(self.appkit.NSApplicationActivateIgnoringOtherApps)
-            time.sleep(0.15)  # Event delivery, not a status-poll loop.
+            time.sleep(0.25)  # Event delivery, not a status-poll loop.
         windows = self.quartz.CGWindowListCopyWindowInfo(self.quartz.kCGWindowListOptionOnScreenOnly, self.quartz.kCGNullWindowID)
         windows = [w for w in windows if w.get('kCGWindowOwnerPID') == process.pid
                    and w.get('kCGWindowLayer') == 0 and w['kCGWindowBounds']['Width'] >= 1080]
@@ -287,11 +291,13 @@ class NativeInput:
             raise ValueError('unsupported native input action')
         self.counts[action] = self.counts.get(action, 0) + 1
 
-    def focused_pid(self):
+    def focused_pid(self, allow_none=False):
         # Fresh synchronous AX reads in the calling thread, no AX observer,
         # cross-thread runloop pumping, field-value access or input fallback.
         status, focused = self.ax.AXUIElementCopyAttributeValue(
             self.system_focus, self.ax.kAXFocusedApplicationAttribute, None)
+        if allow_none and status == self.ax.kAXErrorNoValue:
+            return None
         if status != self.ax.kAXErrorSuccess or focused is None:
             raise RuntimeError(f'native keyboard focus unavailable (AX {status})')
         if not isinstance(focused, self.ax.AXUIElementRef):
