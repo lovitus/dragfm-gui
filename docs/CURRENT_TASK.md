@@ -1,5 +1,25 @@
 # Issue #3 当前交付游标
 
+## 2026-12-25 切换 macOS arm64 hosted runner 至 macos-26 推进全 8 项收口
+
+- 2026-12-25 再次基于 `61484c4` 触发 [51706563653](https://github.com/lovitus/dragfm-gui/actions/runs/51706563653)（第 6 次运行），`build-macos-arm64`（job `159843006651`）仍在 `macos-15` 排队 15 分钟后 0 步取消。经用户确认，本批仅将工作流中的 macOS arm64 hosted runner 由缩容的 `macos-15` 切换至主力免费池 `macos-26`（保留 `MACOSX_DEPLOYMENT_TARGET=11.0` 与 `macos-15-intel`），同时清理已于 `51014504868` 完成的 `0db4ba6` 一次性对照入口，并合入 [HANDOFF.md](HANDOFF.md) 与本文档更新；产品应用代码较 `61484c4` 无变动。
+- 下一步：在新的 `macos-26` hosted 运行取得同一次 run、同一 attempt（attempt 1）的全部 8 项成功收据（含 `PACKAGED_ACCEPTANCE.json`），拉回外盘核对 `PROVENANCE.json`、`SHA256SUMS`、二进制 SHA-256、Mach-O arm64 与 `codesign`，并用本次解包成品补完本机双阶段隔离交互验收，随后回填 PR #4 与 Issue #3。
+
+## 2026-12-24 候选 61484c4 核查、本机隔离验收与 hosted macos-15 容量阻塞
+
+- **当前冻结候选**：[PR #4](https://github.com/lovitus/dragfm-gui/pull/4) 分支 `fix/issue-3-acceptance` 保持在 `61484c4b1a88aeabf4f4404fffcccdedabdce5fa`（tree `14f5fd53e479e74f0b6f3f046ee3fd65cd696816`），继续只针对 **macOS arm64**，未合并、未发布。详细需求对照与诚实完成度见 [HANDOFF.md](HANDOFF.md)。
+- **51528530436 失败根因及 5 次 hosted 运行实录**：核查确认 [51528530436](https://github.com/lovitus/dragfm-gui/actions/runs/51528530436) 并非代码、测试或打包缺陷——前 7 项作业全部 `success`，仅第 8 项 `verify-packaged-macos-candidate`（job `159258521250`）在排队 15 分钟后 0 步执行即被 GitHub 取消，check-run 注释明确为 `The job was not acquired by Runner of type hosted even after multiple attempts` / `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`。随后基于 `61484c4` 又连续执行 4 次完整 `validate-and-build`（attempt 1）：
+  - [51540977574](https://github.com/lovitus/dragfm-gui/actions/runs/51540977574)：前 7/8 全过，第 8 项 `verify-packaged-macos-candidate`（`159300926641`）15m00s 容量取消；
+  - [51548064300](https://github.com/lovitus/dragfm-gui/actions/runs/51548064300)：前 5/8 全过，`build-macos-arm64`（`159318894544`）15m01s 容量取消；
+  - [51552742116](https://github.com/lovitus/dragfm-gui/actions/runs/51552742116)：前 7/8 全过，第 8 项 `verify-packaged-macos-candidate`（`159342433613`）15m01s 容量取消；
+  - [51560610656](https://github.com/lovitus/dragfm-gui/actions/runs/51560610656)：前 5/8 全过，`build-macos-arm64`（`159358068315`）15m01s 容量取消。
+  - 所有 5 次运行状态收据与取消 job 注释均留存于私有目录 `/Users/fanli/.codex/private/dragfm-issue3-ci-4242e15/`。
+- **已验证的 61484c4 候选包与本机隔离交互验收（取自 51540977574，仅 7/8 技术证据，不冒充 8/8 hosted 解包通过）**：
+  - 外盘目录：`dragfm-gui/issue3-61484c4-run51540977574`。核对 `SHA256SUMS` 5/5 OK、`PROVENANCE.json`（commit `61484c4`、tree `14f5fd53`、attempt 1）、`VALIDATION.json`（npm audit 0、Go unit 423 / race 422、SSH 104+18+82=204、Mac native 27/4/4/8/7、OS 输入 63 次点击/75 次按键/15 次滚轮/8 次拖放）、解包二进制 SHA-256 `c7d14fa8be77bba1de92276c9b6dc20385aad771ccec2dc3865901d7550a5979`、Mach-O 64-bit arm64、`codesign --verify --verbose=2` 通过。
+  - 已目视检查 hosted 原生截图（`running-and-pending.png`、`history-and-terminal.png`、`theme-light.png`、`theme-dark.png`、`restore-window.png`）：Running/Pending/History 短文件名全部完整无截断，三主题对比度清晰，终端无越界遮挡第三栏；窄栏 `.terminal-title` 拥挤仍按 [postponed-tasks.md](../postponed-tasks.md) 保留为延期项。
+  - 已使用该解包二进制在全新隔离目录（`.dragfm-native-61484c4-8xzlg0lv`，独立 zsh 登录环境与 vault）完成两阶段交互验收（11 + 6 项全过）：确认编辑中切路径触发可见 `.terminal-error` 拒绝横幅（`460×23px`）且回车仅执行原命令一次并恢复文件栏、消失目录安全恢复、8 次连续导航零 `cd`/内部标记残留且末尾 `NATIVE>` 完整、160 字符长输出分 3 行正确折行不越界、任务栏短标题无截断且详情/取消分离、传输完成自动刷新期间连续提交命令成功受理并合并显示新文件、进程重启恢复历史不恢复 Pending、Markdown 无软换行与物理行号及连接页状态文案正确。
+- **唯一下一步**：待 GitHub-hosted `macos-15` runner 池容量恢复后，基于 `61484c4` 重新触发一次完整 `validate-and-build`（`package_macos_candidate=true`），取得同一次 run、同一 attempt（attempt 1）的全部 8 项收据（含 `PACKAGED_ACCEPTANCE.json`），拉回外盘复核摘要与本机解包复验后，交由用户进行真实环境试用确认。不采用跨 attempt `rerun --failed` 凑数，不在验收前合并或发布。
+
 ## 2026-12-22 任务栏和连续命令验收
 
 - 当前候选以 [PR #4](https://github.com/lovitus/dragfm-gui/pull/4) 分支记录的提交为准。对应运行、成品摘要和本机结果回填到 [验收记录](https://github.com/lovitus/dragfm-gui/pull/4#issuecomment-7934074472)，按提交及运行次数区分。继续只构建 macOS arm64。

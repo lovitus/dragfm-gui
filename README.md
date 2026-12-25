@@ -8,7 +8,7 @@ Wails + React 双端点文件管理器：两栏分别选择本机或保存的 Fl
 
 首次运行创建主密码并填写非空 hint。测试候选前备份已有 vault。程序旁已有保险库优先，否则检查系统应用数据目录已有保险库；新建先尝试程序旁，再回退系统数据目录。主密码每次启动输入；手动锁定和退出会取消任务、保存脱敏历史并释放凭据。Pending 不跨重启恢复。
 
-**系统依赖与签名：** Linux 包基于 Ubuntu 24.04，需要桌面环境、GTK 3 和 WebKitGTK 4.1；Windows 需要 WebView2，原生测试使用 Windows Server 2025 x64 / Windows 11 ARM64；macOS 原生测试使用 macOS 15，编译部署目标为 11.0。单文件应用不代表没有操作系统图形依赖。macOS 是 ad-hoc 签名，不是 Developer ID / notarization；Windows 未配置 Authenticode 发布者证书。应用不会关闭 Gatekeeper 或 SmartScreen。详细边界见 [发布说明](docs/RELEASE_NOTES.md)。
+**系统依赖与签名：** Linux 包基于 Ubuntu 24.04，需要桌面环境、GTK 3 和 WebKitGTK 4.1；Windows 需要 WebView2，原生测试使用 Windows Server 2025 x64 / Windows 11 ARM64；macOS arm64 原生测试使用 macOS 26（amd64 保留 macOS 15 Intel），编译部署目标为 11.0。单文件应用不代表没有操作系统图形依赖。macOS 是 ad-hoc 签名，不是 Developer ID / notarization；Windows 未配置 Authenticode 发布者证书。应用不会关闭 Gatekeeper 或 SmartScreen。详细边界见 [发布说明](docs/RELEASE_NOTES.md)。
 
 ## 日常操作
 

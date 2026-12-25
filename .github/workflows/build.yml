@@ -80,25 +80,8 @@ jobs:
           npm --prefix frontend audit --json > test-results/npm-audit.json || status=$?
           test "${status:-0}" -le 1
       # Run 50951464753 recorded the three failed cd acknowledgements and SSH
-      # eligibility contrast. The positive suites below retain all four cases.
-      - name: Verify the command refresh and clipped task label regressions on 0db4ba6
-        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.before == 'c1f882db0edbab54c829e5597b356dae358bbb9a'
-        shell: bash
-        run: |
-          set -euo pipefail
-          baseline=0db4ba6f7234f961cd1d8f7e63ce2465ce9d578e
-          fixture=$(mktemp -d "$RUNNER_TEMP/task-contrast.XXXXXXXX")
-          git archive "$baseline" frontend | tar -x -C "$fixture"
-          cp frontend/src/components/{WorkspaceNavigation,TaskPane}.test.tsx "$fixture/frontend/src/components/"
-          ln -s "$PWD/frontend/node_modules" "$fixture/frontend/node_modules"
-          cd "$fixture/frontend"
-          result=0
-          npm test -- src/components/{WorkspaceNavigation,TaskPane}.test.tsx -t 'accepts one bound command|shows file labels' \
-            --reporter=json --outputFile="$RUNNER_TEMP/task-contrast.json" || result=$?
-          test "$result" = 1
-          jq -e '[.testResults[].assertionResults[] | select(.status == "failed") | .failureMessages | join(" ")] |
-            length == 2 and any(contains("COMMAND_BLOCKED_BY_REFRESH")) and any(contains("TASK_LABEL_HIDDEN"))' "$RUNNER_TEMP/task-contrast.json"
-          echo '0db4ba6 rejected command submission during refresh and hid file labels. Both designated failures observed.' >> "$GITHUB_STEP_SUMMARY"
+      # eligibility contrast; run 51014504868 recorded COMMAND_BLOCKED_BY_REFRESH
+      # and TASK_LABEL_HIDDEN on 0db4ba6. The positive suites below retain all cases.
       - name: Test frontend
         shell: bash
         run: |
@@ -146,7 +129,7 @@ jobs:
 
   build-macos-arm64:
     needs: test
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -242,7 +225,7 @@ jobs:
 
   verify-packaged-macos-candidate:
     needs: package-macos-candidate
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       TARGET_OS: darwin

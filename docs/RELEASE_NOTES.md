@@ -17,7 +17,7 @@ The current delivery priority is **macOS arm64 only**. Other platforms remain su
 
 Extract the archive and launch `dragfm-gui/dragfm-gui` or `dragfm-gui/dragfm-gui.exe`. Keep the accompanying license files. POSIX archives preserve executable permission. Back up an existing vault before evaluating a release candidate.
 
-The executable embeds the application frontend and four Linux helper architectures. A single application executable is not a statically independent operating-system GUI: Linux requires a desktop session, GTK 3 and WebKitGTK 4.1; Windows requires WebView2; macOS requires an interactive desktop. Linux packages are built/tested on Ubuntu 24.04. macOS targets 11.0 but native acceptance uses macOS 15, so older systems are not separately certified. Windows native acceptance uses the hosted x64 Windows Server 2025 and ARM64 Windows 11 images. This release does not repair the historical offline Fyne/libGL build.
+The executable embeds the application frontend and four Linux helper architectures. A single application executable is not a statically independent operating-system GUI: Linux requires a desktop session, GTK 3 and WebKitGTK 4.1; Windows requires WebView2; macOS requires an interactive desktop. Linux packages are built/tested on Ubuntu 24.04. macOS targets 11.0; arm64 native acceptance uses macOS 26 (amd64 uses macOS 15 Intel), so older systems are not separately certified. Windows native acceptance uses the hosted x64 Windows Server 2025 and ARM64 Windows 11 images. This release does not repair the historical offline Fyne/libGL build.
 
 ## Signing and trust
 
