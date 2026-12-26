@@ -408,12 +408,16 @@ func TestHostedInitiatingUserPasswordlessQueuedTransfer(t *testing.T) {
 				t.Fatal("normal transfer retained staging files or failed to publish the payload")
 			}
 			if mode.system {
-				for i, remote := range remotes {
-					if i == 1 && !mode.pull {
-						continue // Source helper refusal prevents attempting a receiver helper.
-					}
-					assertRemoteFile(t, ctx, remote, remote.Join(identities[i].home, ".helper-denied"), "denied\n")
+				// Direct TCP pre-check short-circuits an unreachable source-push
+				// direction before deploying a helper on source, so only the
+				// reachable initiating endpoint exercises helper refusal before
+				// falling back to system rsync/SCP.
+				initiatorIndex := 0
+				if mode.pull {
+					initiatorIndex = 1
 				}
+				initiatorRemote := remotes[initiatorIndex]
+				assertRemoteFile(t, ctx, initiatorRemote, initiatorRemote.Join(identities[initiatorIndex].home, ".helper-denied"), "denied\n")
 				app.mu.RLock()
 				data, err := json.Marshal(app.document)
 				app.mu.RUnlock()

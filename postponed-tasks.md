@@ -26,9 +26,9 @@ CI 成品在真实 SSH 上已加载语言变量、完整别名和原 PATH 条目
 
 Apple自带`/bin/bash`3.2禁用了该入口，继续保留旧rcfile分支，不擅自换Shell，也不能声称原生login/logout完全一致。Apple特殊启动机制继续明示为未闭合，Zsh的原生login不受影响。
 
-## 控制机中转的 OS 级零暂存观察
+## 控制机中转的 OS 级零暂存观察（已在 hosted ssh-core 闭环）
 
-真实传输、流式实现与内容校验已覆盖，不把这些等同于所有平台的 OS I/O 取证。后续可在既有 hosted SSH core 夹具中仅追踪真实中转子进程，排除父夹具准备及远端写入，覆盖短命/已删除文件、可写映射与全部子线程，校准观察器并保留完整退出与内容哈希。无需新增 workflow、矩阵或在用户机器常驻追踪；当前明确未验，不能据此声称禁止载荷暂存的需求已有 OS 级证据。
+真实传输、流式实现与内容校验已覆盖。`90f2532`（运行 `51920839245`）起已在既有 hosted `ssh-core` 夹具中新增 `TestHostedControllerMemoryRelayOSZeroStaging`：仅用 `strace -f` 追踪隔离的控制机中转子进程（排除父夹具准备与远端容器写入），内置负对照校准（验证能捕获短命/已删除临时文件与可写 `MAP_SHARED` 文件映射），并实测 4 MiB 真实控制机内存流中转取得 0 次可写文件打开、0 次 `creat`/`memfd_create`/`rename`/`unlink`、0 次可写文件映射与精确 SHA-256。未新增 workflow、矩阵或在用户机器常驻追踪；Linux hosted OS 级取证已闭环（其余控制端 OS 平台共享同一 Go 流式 `transfer.Run` 实现）。
 
 ## 原生验收失败证据的独立收尾（P3）
 

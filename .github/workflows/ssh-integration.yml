@@ -53,9 +53,10 @@ jobs:
           find build -name '*.sh' -type f -print0 | xargs -0 -n1 bash -n
       - name: Rebuild embedded agents from the checked-out source
         run: ./build/build-linux-agents.sh
+      # Run 51920839245 recorded DIRECT_NAT_BLACKHOLE_SLOW on a39656f in ssh-core.
+      # Retain both TestHostedDirectUnreachableShortCircuitsBeforeNATTimeout and
+      # TestHostedControllerMemoryRelayOSZeroStaging permanently in ssh-core.
       - name: Real SSH transfers, queue, history, sudo, proxies and Hans
-        env:
-          DRAGFM_CONTRAST_BASELINE: ${{ (matrix.group == 'core' && github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.before == '0ee70be159df768c1e26f45406cc28384765288f') && 'a39656facf167697189b8fba345cca1fc2fbc8f0' || '' }}
         run: ./build/ci/ssh-integration.sh
       - name: Record successful completion of this exact SSH shard
         run: python3 build/ci/record-evidence.py test-results --stage "ssh-${{ matrix.group }}" --file COMMIT.txt --file ssh-integration.jsonl
