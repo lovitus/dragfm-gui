@@ -45,13 +45,16 @@ jobs:
         with:
           node-version: '24'
       - uses: actions/setup-python@v5
+        if: runner.os != 'macOS'
         with:
           python-version: '3.13'
       - name: Install hosted native input dependency
         run: |
-          python3 -m pip install --disable-pip-version-check PyAutoGUI==0.9.54
           if [ "$TARGET_OS" = darwin ]; then
-            python3 -m pip install --disable-pip-version-check pyobjc-framework-ApplicationServices==12.2.2
+            python3 -m venv "$RUNNER_TEMP/dragfm-portable-python"
+            "$RUNNER_TEMP/dragfm-portable-python/bin/python" -m pip install --disable-pip-version-check PyAutoGUI==0.9.54 pyobjc-framework-ApplicationServices==12.2.2
+          else
+            python3 -m pip install --disable-pip-version-check PyAutoGUI==0.9.54
           fi
       - name: Install Linux native WebKit dependencies
         if: runner.os == 'Linux'
@@ -87,7 +90,7 @@ jobs:
           elif [ "$TARGET_OS" = windows ]; then
             python build/ci/portable-smoke.py platform-output/dragfm-gui.exe
           else
-            python build/ci/portable-smoke.py platform-output/dragfm-gui
+            "$RUNNER_TEMP/dragfm-portable-python/bin/python" build/ci/portable-smoke.py platform-output/dragfm-gui
           fi
       - name: Preserve native evidence on failure
         if: failure()

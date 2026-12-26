@@ -27,7 +27,10 @@ func (l *Local) OpenPTY(ctx context.Context, directory, _ string, rows, columns 
 		return nil, err
 	}
 	nonce := rand.Text()
-	prompt := `$global:__dragfm_original_prompt = $function:prompt; function global:prompt { $e=[char]27; $p=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($PWD.Path)); Write-Host -NoNewline ("${e}]777;dragfm-cwd=v1;` + nonce + `;" + $p + [char]7); if ($global:__dragfm_original_prompt) { & $global:__dragfm_original_prompt } else { "PS $($PWD.Path)> " } }`
+	// Use $PWD.ProviderPath rather than $PWD.Path so directories containing
+	// PowerShell wildcard characters such as [brackets] emit the literal
+	// filesystem path instead of a Microsoft.PowerShell.Core\FileSystem:: prefix.
+	prompt := `$global:__dragfm_original_prompt = $function:prompt; function global:prompt { $e=[char]27; $p=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($PWD.ProviderPath)); Write-Host -NoNewline ("${e}]777;dragfm-cwd=v1;` + nonce + `;" + $p + [char]7); if ($global:__dragfm_original_prompt) { & $global:__dragfm_original_prompt } else { "PS $($PWD.ProviderPath)> " } }`
 	pid, _, err := console.Spawn(shell, []string{"-NoLogo", "-NoExit", "-Command", prompt}, &syscall.ProcAttr{Env: os.Environ(), Dir: directory})
 	if err != nil {
 		_ = console.Close()

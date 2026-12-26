@@ -33,7 +33,10 @@ class PortableInput:
                 try:
                     import ctypes
 
-                    ctypes.windll.user32.SetProcessDPIAware()
+                    try:
+                        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+                    except Exception:
+                        ctypes.windll.user32.SetProcessDPIAware()
                 except Exception:
                     pass
             self.ui = pyautogui
@@ -86,8 +89,10 @@ class PortableInput:
         if not hwnds:
             return None
         hwnd = hwnds[0]
+        user32.ShowWindow(hwnd, 9)
+        user32.BringWindowToTop(hwnd)
         user32.SetForegroundWindow(hwnd)
-        time.sleep(0.05)
+        time.sleep(0.1)
         rc = wintypes.RECT()
         user32.GetClientRect(hwnd, ctypes.byref(rc))
         origin = wintypes.POINT(0, 0)
@@ -135,13 +140,20 @@ class PortableInput:
         elif action == "down":
             if self.down:
                 raise ValueError("left button is already held")
-            self.ui.moveTo(*point, duration=0.12)
+            self.ui.moveTo(*point, duration=0.15)
+            time.sleep(0.08)
             self.ui.mouseDown(button="left")
+            time.sleep(0.1)
             self.down = True
         elif action == "drag":
             if not self.down:
                 raise ValueError("drag requires a held left button")
-            self.ui.moveTo(*point, duration=0.45)
+            cur_x, cur_y = self.ui.position()
+            mid_x = round((cur_x + point[0]) / 2)
+            mid_y = round((cur_y + point[1]) / 2)
+            self.ui.moveTo(mid_x, mid_y, duration=0.25)
+            self.ui.moveTo(*point, duration=0.25)
+            time.sleep(0.08)
         elif action == "up":
             if not self.down:
                 raise ValueError("release requires a held left button")
