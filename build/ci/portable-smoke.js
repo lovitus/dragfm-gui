@@ -92,10 +92,16 @@
     await wait('Wails bridge', () => window.go?.webgui?.App && window.runtime?.EventsOn);
     const api = window.go.webgui.App;
     window.runtime.WindowShow();
-    window.runtime.WindowSetAlwaysOnTop(true);
+    if (p.platform !== 'darwin') {
+      window.runtime.WindowSetAlwaysOnTop(true);
+    }
     if (p.platform === 'darwin') {
       window.runtime.WindowSetSize(1080, 680);
       window.runtime.WindowSetPosition(20, 40);
+      await wait('bounded native window', () => window.innerWidth <= 1100);
+    } else if (p.platform === 'windows') {
+      window.runtime.WindowSetSize(1080, 680);
+      window.runtime.WindowSetPosition(0, 0);
       await wait('bounded native window', () => window.innerWidth <= 1100);
     }
     window.runtime.EventsOn('terminal:cwd', (event) => { cwd[event.pane] = event; });

@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,13 @@ class PortableInput:
         else:
             import pyautogui
 
+            if os.name == "nt":
+                try:
+                    import ctypes
+
+                    ctypes.windll.user32.SetProcessDPIAware()
+                except Exception:
+                    pass
             self.ui = pyautogui
             self.counts: dict[str, int] = {}
         self.ui.PAUSE = 0.08
@@ -46,7 +54,57 @@ class PortableInput:
         if self.native is not None:
             self.native.restore_display()
 
-    def _point(self, request: dict[str, Any]) -> tuple[int, int]:
+    def _windows_point(self, process: Any, request: dict[str, Any]) -> tuple[int, int] | None:
+        if os.name != "nt" or process is None:
+            return None
+        import ctypes
+        from ctypes import wintypes
+        point = request.get("point")
+        viewport = request.get("viewport")
+        if not isinstance(point, dict) or not isinstance(viewport, dict):
+            return None
+        px, py = point.get("x"), point.get("y")
+        vw, vh = viewport.get("width"), viewport.get("height")
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in (px, py, vw, vh)) or vw <= 0 or vh <= 0:
+            return None
+        user32 = ctypes.windll.user32
+        hwnds: list[int] = []
+        enum_proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def callback(hwnd: int, _lparam: int) -> bool:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == process.pid:
+                rc = wintypes.RECT()
+                if user32.GetClientRect(hwnd, ctypes.byref(rc)) and (rc.right - rc.left) >= 600 and (rc.bottom - rc.top) >= 400:
+                    hwnds.append(hwnd)
+            return True
+
+        user32.EnumWindows(enum_proc(callback), 0)
+        if not hwnds:
+            return None
+        hwnd = hwnds[0]
+        user32.SetForegroundWindow(hwnd)
+        time.sleep(0.05)
+        rc = wintypes.RECT()
+        user32.GetClientRect(hwnd, ctypes.byref(rc))
+        origin = wintypes.POINT(0, 0)
+        user32.ClientToScreen(hwnd, ctypes.byref(origin))
+        scale_x = (rc.right - rc.left) / float(vw)
+        scale_y = (rc.bottom - rc.top) / float(vh)
+        x = round(origin.x + float(px) * scale_x)
+        y = round(origin.y + float(py) * scale_y)
+        size = self.ui.size()
+        if not (0 <= x < size.width and 0 <= y < size.height):
+            raise ValueError(f"native input coordinate is outside the Windows screen: {x},{y} on {size.width}x{size.height}")
+        return x, y
+
+    def _point(self, process: Any, request: dict[str, Any]) -> tuple[int, int]:
+        win_pt = self._windows_point(process, request)
+        if win_pt is not None:
+            return win_pt
         x, y = request.get("screenX"), request.get("screenY")
         if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
             raise ValueError("native input request has no absolute screen coordinate")
@@ -65,7 +123,7 @@ class PortableInput:
             self.native.perform(process, request)
             return
         action = request.get("action")
-        point = self._point(request) if action not in {"keys", "text"} else None
+        point = self._point(process, request) if action not in {"keys", "text"} else None
         if action == "click":
             if self.down:
                 raise ValueError("cannot click while a drag button is held")
