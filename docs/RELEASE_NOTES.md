@@ -6,20 +6,20 @@ This distribution is the Wails + React desktop application in `cmd/dragfm-wails`
 
 | System | CPU | Package |
 |---|---|---|
-| macOS | Apple Silicon | `dragfm-gui-darwin-arm64.tar.gz` |
-| macOS | Intel | `dragfm-gui-darwin-amd64.tar.gz` |
+| macOS | Apple Silicon | `dragfm-gui-darwin-arm64.dmg` (App bundle) / `dragfm-gui-darwin-arm64.tar.gz` |
+| macOS | Intel | `dragfm-gui-darwin-amd64.dmg` (App bundle) / `dragfm-gui-darwin-amd64.tar.gz` |
 | Linux | x86-64 | `dragfm-gui-linux-amd64.tar.gz` |
 | Linux | AArch64 | `dragfm-gui-linux-arm64.tar.gz` |
 | Windows | x86-64 | `dragfm-gui-windows-amd64.zip` |
 | Windows | ARM64 | `dragfm-gui-windows-arm64.zip` |
 
-Extract the archive and launch `dragfm-gui/dragfm-gui` or `dragfm-gui/dragfm-gui.exe`. Keep the accompanying license files. POSIX archives preserve executable permission. Back up an existing vault before evaluating a release candidate.
+On macOS, open the `.dmg` and drag `dragfm.app` to Applications, or extract the `.tar.gz` archive and launch `dragfm-gui/dragfm-gui`. On Linux/Windows, extract the archive and launch `dragfm-gui/dragfm-gui` or `dragfm-gui/dragfm-gui.exe`. Keep the accompanying license files. POSIX archives preserve executable permission. Back up an existing vault before evaluating a release candidate.
 
 The executable embeds the application frontend and four Linux helper architectures. A single application executable is not a statically independent operating-system GUI: Linux requires a desktop session, GTK 3 and WebKitGTK 4.1; Windows requires WebView2; macOS requires an interactive desktop. Linux packages are built/tested on Ubuntu 24.04. macOS targets 11.0 but native acceptance uses macOS 15, so older systems are not separately certified. Windows native acceptance uses the hosted x64 Windows Server 2025 and ARM64 Windows 11 images. This release does not repair the historical offline Fyne/libGL build.
 
 ## Signing and trust
 
-macOS executables are ad-hoc signed and checked after extraction. They are **not Apple Developer ID signed or notarized**. Windows binaries are **not Authenticode publisher-signed**. No publisher certificates or notarization credentials have been supplied to this project. Checksums establish byte integrity, not publisher identity. Gatekeeper or SmartScreen may request an explicit user decision; the package never disables these protections.
+Official macOS releases built on repository workflows with Developer ID and App Store Connect credentials configured are **Apple Developer ID signed and Apple-notarized**: `.dmg` images and `dragfm.app` bundles carry stapled offline tickets, while standalone `.tar.gz` executables are Developer ID signed and Apple-notarized via online Gatekeeper lookup (see `PROVENANCE.json` for each build's exact signing status). Fork or local builds without signing credentials fall back to ad-hoc signing. Windows binaries are **not Authenticode publisher-signed**. Checksums establish byte integrity; the package never disables Gatekeeper or SmartScreen protections.
 
 ## Functionality
 

@@ -30,6 +30,18 @@ env GOOS=darwin GOARCH="${DRAGFM_MAC_ARCH:-arm64}" CGO_ENABLED=1 CC=clang \
   -ldflags="-s -w -linkmode=external -extldflags=-Wl,-sectcreate,__TEXT,__info_plist,$project_root/build/macos/Info.plist,-framework,UniformTypeIdentifiers" \
   -o "$output_dir/dragfm-gui-wails-darwin-${DRAGFM_MAC_ARCH:-arm64}" ./cmd/dragfm-wails
 
-codesign --force --sign - "$output_dir/dragfm-gui-wails-darwin-${DRAGFM_MAC_ARCH:-arm64}"
+bin="$output_dir/dragfm-gui-wails-darwin-${DRAGFM_MAC_ARCH:-arm64}"
+if [ "${DRAGFM_CODESIGN_IDENTITY:--}" != "-" ]; then
+  if [ -n "${DRAGFM_CODESIGN_KEYCHAIN:-}" ]; then
+    codesign --force --timestamp --options runtime --identifier us.lovis.dragfm-gui \
+      --keychain "$DRAGFM_CODESIGN_KEYCHAIN" --sign "$DRAGFM_CODESIGN_IDENTITY" "$bin"
+  else
+    codesign --force --timestamp --options runtime --identifier us.lovis.dragfm-gui \
+      --sign "$DRAGFM_CODESIGN_IDENTITY" "$bin"
+  fi
+  codesign --verify --strict --verbose=2 "$bin"
+else
+  codesign --force --sign - "$bin"
+fi
 
 (cd "$output_dir" && shasum -a 256 "dragfm-gui-wails-darwin-${DRAGFM_MAC_ARCH:-arm64}" > SHA256SUMS.wails)

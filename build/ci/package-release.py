@@ -77,6 +77,7 @@ def main() -> None:
             document.write(path.read_text(encoding='utf-8', errors='replace') + '\n')
     platforms = []
     evidence_dirs = [test_dir, ssh_dir, native]
+    macos_signing_modes: list[str] = []
     for osname, arch in PLATFORMS:
         platform = artifacts / f'dragfm-gui-platform-{osname}-{arch}'
         if (platform / 'COMMIT.txt').read_text().strip() != revision:
@@ -89,8 +90,10 @@ def main() -> None:
         evidence_dirs.append(platform / 'evidence')
         # The arm64 Mac distribution is the executable that also passed the
         # larger SSH/sudo/restart/key-change native suite, not a substitute.
+        macos_source_dir = platform
         if (osname, arch) == ('darwin', 'arm64'):
-            tested = artifacts / 'dragfm-gui-macos-arm64/dragfm-gui-wails-darwin-arm64'
+            macos_source_dir = artifacts / 'dragfm-gui-macos-arm64'
+            tested = macos_source_dir / 'dragfm-gui-wails-darwin-arm64'
             expected = (native / 'BINARY_SHA256.txt').read_text().split()[0]
             if sha256(tested) != expected: raise RuntimeError('Full native SSH binary mismatch')
         stage = root / 'package-stage' / (osname + '-' + arch) / 'dragfm-gui'
@@ -105,16 +108,43 @@ def main() -> None:
         else:
             archive_path = output / (basename + '.tar.gz')
             with tarfile.open(archive_path, 'w:gz') as archive: archive.add(stage, arcname='dragfm-gui')
-        platforms.append(dict(os=osname, arch=arch, archive=archive_path.name, binary_sha256=expected))
+        entry = dict(os=osname, arch=arch, archive=archive_path.name, binary_sha256=expected)
+        if osname == 'darwin':
+            dmg_name = f'dragfm-gui-darwin-{arch}.dmg'
+            dmg_src = macos_source_dir / dmg_name
+            status_path = macos_source_dir / 'SIGNING_STATUS.json'
+            if not dmg_src.is_file() or not status_path.is_file():
+                raise RuntimeError(f'{osname}/{arch}: missing DMG or SIGNING_STATUS.json in {macos_source_dir.name}')
+            status = json.loads(status_path.read_text(encoding='utf-8'))
+            if status.get('binary_sha256') != expected:
+                raise RuntimeError(f'{osname}/{arch}: DMG signing status binary hash mismatch')
+            dmg_sha = sha256(dmg_src)
+            if status.get('dmg_sha256') != dmg_sha:
+                raise RuntimeError(f'{osname}/{arch}: DMG checksum mismatch')
+            shutil.copyfile(dmg_src, output / dmg_name)
+            entry['dmg'] = dmg_name
+            entry['dmg_sha256'] = dmg_sha
+            entry['signing_mode'] = status.get('mode', 'ad-hoc')
+            macos_signing_modes.append(entry['signing_mode'])
+        platforms.append(entry)
     shutil.copyfile(source_dir / 'dragfm-gui-source.tar.gz', output / 'dragfm-gui-source.tar.gz')
     with zipfile.ZipFile(output / 'TEST_EVIDENCE.zip', 'w', compression=zipfile.ZIP_DEFLATED) as archive:
         for directory in evidence_dirs:
             for path in sorted(directory.rglob('*')):
                 if path.is_file(): archive.write(path, path.relative_to(artifacts))
+    if len(set(macos_signing_modes)) != 1:
+        raise RuntimeError(f'Inconsistent macOS signing modes across architectures: {macos_signing_modes}')
+    mode = macos_signing_modes[0]
+    if mode == 'developer-id-notarized':
+        signing_summary = 'macOS Developer ID signed, Apple-notarized & stapled (.dmg and dragfm.app; standalone .tar.gz executable notarized via online Gatekeeper lookup); no Windows publisher certificate'
+    elif mode == 'developer-id-unnotarized':
+        signing_summary = 'macOS Developer ID signed (notarization unavailable); no Windows publisher certificate'
+    else:
+        signing_summary = 'macOS ad-hoc; no Developer ID/notarization or Windows publisher certificate'
     provenance = dict(repository=os.environ['GITHUB_REPOSITORY'], commit=revision,
                       workflow_run=os.environ['GITHUB_RUN_ID'], source_sha256=expected_source,
                       regression_passes=counts, platforms=platforms,
-                      signing='macOS ad-hoc; no Developer ID/notarization or Windows publisher certificate',
+                      signing=signing_summary,
                       status='public release candidate; see release notes for runtime and acceptance boundaries')
     (output / 'PROVENANCE.json').write_text(json.dumps(provenance, indent=2) + '\n')
     shutil.copyfile(root / 'docs/RELEASE_NOTES.md', output / 'RELEASE_NOTES.md')
