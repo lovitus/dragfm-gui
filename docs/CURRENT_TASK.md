@@ -1,9 +1,26 @@
 # Issue #3 当前交付游标
 
-## 2026-12-25 切换 macOS arm64 hosted runner 至 macos-26 推进全 8 项收口
+## 2026-12-26 WAN helper 压缩直传优化、窄栏终端标题收口与实机穿透/提权验收批次
 
-- 2026-12-25 再次基于 `61484c4` 触发 [51706563653](https://github.com/lovitus/dragfm-gui/actions/runs/51706563653)（第 6 次运行），`build-macos-arm64`（job `159843006651`）仍在 `macos-15` 排队 15 分钟后 0 步取消。经用户确认，本批仅将工作流中的 macOS arm64 hosted runner 由缩容的 `macos-15` 切换至主力免费池 `macos-26`（保留 `MACOSX_DEPLOYMENT_TARGET=11.0` 与 `macos-15-intel`），同时清理已于 `51014504868` 完成的 `0db4ba6` 一次性对照入口，并合入 [HANDOFF.md](HANDOFF.md) 与本文档更新；产品应用代码较 `61484c4` 无变动。
-- 下一步：在新的 `macos-26` hosted 运行取得同一次 run、同一 attempt（attempt 1）的全部 8 项成功收据（含 `PACKAGED_ACCEPTANCE.json`），拉回外盘核对 `PROVENANCE.json`、`SHA256SUMS`、二进制 SHA-256、Mach-O arm64 与 `codesign`，并用本次解包成品补完本机双阶段隔离交互验收，随后回填 PR #4 与 Issue #3。
+- **本批优化与修复**：
+  - `internal/assets/assets.go` & `internal/remoteagent/remoteagent.go`：新增 `LinuxAgentBundle`/`LinuxHansBundle` 与 `installBinary`，优先通过 SSH stdin 直接流式推送已压缩 `.gz` helper/Hans 并在远端 `gzip -dc` + `sha256sum` 校验通过后原子 `chmod 0700` + `mv -f`（校验不匹配退出 73 立即 fail-closed 清理临时文件，传输退出未确认 `ErrCommandExitUnconfirmed` 不回退；仅在远端缺少 `gzip`/`sha256sum` 等确认失败时回退 SFTP 原子写入）；同时 `remoteHash` 优先在远端执行 `sha256sum`，消除 ~17 MB WAN SFTP 往返读回。
+  - `internal/remoteagent/{remote_hash_test.go,install_binary_test.go}`：补齐先红后绿行为回归（含 `.github/workflows/build.yml` 一次性 `c492dfe` `REMOTE_HASH_READBACK` 对照步骤）及压缩快路径/哈希不匹配 fail-closed/未确认退出不回退/无 exec 回退/取消不回退测试。
+  - `frontend/src/styles.css`：修复窄栏 `.terminal-title` 标题与端点路径拥挤（首项 `flex: none`、间距 `gap: 8px`、末项 `display: block` 触发正常 `text-overflow: ellipsis`）。
+- **本批下一步**：推送后在 GitHub-hosted `validate-and-build` 取得同一次 run、同一 attempt（attempt 1）全 8 项通过（含 `c492dfe` `REMOTE_HASH_READBACK` 先红后绿证明），下载并核验 macOS arm64 解包成品与截图，随后使用该成品完成授权内网提权与公网 VPS↔内网真实跨 NAT 穿透（SSH 跳板池+缓存复用/失效、认证 SOCKS5 池测速排序、官方 Hans v1.7.0 公网 ICMP 穿透、控制机内存流与 WAN helper 部署耗时对比）及本机隔离复验。
+
+## 2026-12-25 候选 c492dfe（macos-26）全 8 项同次运行同尝试闭环与本机解包验收
+
+- **已闭环候选**：[PR #4](https://github.com/lovitus/dragfm-gui/pull/4) 分支 `fix/issue-3-acceptance` 指向 `c492dfe169a30694bbdd1f7c6c70d6a150406a50`（tree `321de7e4c8ea0266c7bd87b8bd42067a6d526a86`），仅针对 **macOS arm64**，维持 open draft，未合并、未发布。详细需求对照与诚实完成度见 [HANDOFF.md](HANDOFF.md)。
+- **迁移与兼容修复闭环**：
+  - 2026-12-25 第 6 次 `macos-15` 运行 [51706563653](https://github.com/lovitus/dragfm-gui/actions/runs/51706563653) 仍排队 15 分钟取消；经用户确认后，`aff8995` 将 macOS arm64 hosted runner 迁移至 `macos-26`（保留 `MACOSX_DEPLOYMENT_TARGET=11.0` 与 `macos-15-intel`）。
+  - [51721153121](https://github.com/lovitus/dragfm-gui/actions/runs/51721153121)（`aff8995`）在 `macos-26` 上通过 `NORMAL_STARTUP_VAULT` 7/7 后，在 `exercise` 激活前预检暴露 `AX -25212`（`kAXErrorNoValue`）。`c492dfe` 仅允许 `build/ci/native_input.py` 激活前预检将 `kAXErrorNoValue` 视作未聚焦以触发激活，激活后严格焦点检查与全部权限门禁不变（产品应用代码较 `61484c4` 无变动）。
+  - [51748376640](https://github.com/lovitus/dragfm-gui/actions/runs/51748376640) 在 `macos-26` 上首次完整跑通 `build-macos-arm64`（因 `ssh-core` 偶发 1 次夹具退出而跳过打包）。
+- **最终同次运行、同尝试 8/8 通过**：[51753098651](https://github.com/lovitus/dragfm-gui/actions/runs/51753098651)（`workflow_dispatch`，attempt 1）**全部 8 项作业 `success`**（`source`、`test`、`ssh/core`、`ssh/protected`、`ssh/transports`、`build-macos-arm64`、`package-macos-candidate`、`verify-packaged-macos-candidate`）。
+  - 外盘目录：`dragfm-gui/issue3-c492dfe-run51753098651/`。逐项核验 `SHA256SUMS` 5/5 OK、固定清单 SHA-256 `2f9576cec2d2626610a7fab0c91796594d024ef6308f7a2ebf6c4d226bbbb088`、`PROVENANCE.json` 与 `PACKAGED_ACCEPTANCE.json` 同源一致（`c492dfe` / `321de7e4` / run `51753098651` / attempt `1`）、`dragfm-gui-source.tar.gz` SHA-256 `71687e215bfe14e673363923c0d5c67f800efc3be4cbb9667b0c0eda32530f12`、`dragfm-gui-darwin-arm64.tar.gz` SHA-256 `57b3ca5b7f1012ab2d7ca41c319bf2ad8b1d4e39c538f02e9f0e8ed02ca42d2f`、解包二进制 SHA-256 `16f0e4414bf751f2deb014c9bbf10a56e8086dca9b9ae9b88764d963482d420d`（Mach-O 64-bit arm64、`codesign --verify --verbose=2` 通过、ad-hoc 签名）。
+  - `VALIDATION.json` 与 `PACKAGED_ACCEPTANCE.json` 均记录 npm audit 0、Go unit 423 / race 422、SSH 104+18+82=204、原生与解包原生 27/4/4/8/7、OS 输入 217 次焦点核对 / 63 次点击 / 75 次按键 / 15 次滚轮 / 8 次拖放。
+  - 已目视核查 `macos-26` 截图（`running-and-pending.png`、`history-and-terminal.png`、`theme-dark.png`、`restore-window.png`），并用该解包二进制在全新隔离目录 `.dragfm-native-c492dfe-k4ojsv9t` 完成两阶段本机交互验收（Phase 1 `11/11` + Phase 2 `6/6` + 文件系统与密文校验全部通过）。
+  - **2026-12-26 真实多机 Linux 实机补充验收**：经用户授权借用 3 台真实 Linux 主机（两台内网 CentOS 7 / GNU Bash 4.2 + 一台公网 Ubuntu 20.04 / GNU Bash 5.0，仅在一次性 `/tmp/dragfm-live-verify-*` 操作并 100% 清理，生产进程零变动），用同一 `16f0e441...` 解包成品跑通两阶段实机验证（`.dragfm-native-live-c492dfe-yonkj_ir/evidence/LIVE_SUMMARY.json`）：覆盖本机↔CentOS 7、双 SSH 跨机复制/安全移动（`direct · source-push · rsync`）、已有目录合并覆盖跳过风险/提权/Hans 后自动回落 `controller-memory-relay · source-push · memory-stream`、真实 GNU Bash 4.2/5.0 登录 PTY 与编辑拒绝恢复、Running+Pending 取消交接与刷新期间连续命令、远端 `h`/`d`、重启恢复历史免重复 TOFU、真实 2-hop FlySSH 路由传输、公网 Ubuntu 20.04 下载（`direct · target-pull · rsync`）及控制机 `$TMPDIR` 零暂存。
+- **唯一下一步**：等待用户审阅本批 macOS arm64 闭环及真实多机验证结果与剩余边界（M 的控制机 OS 级 I/O 追踪、Apple `/bin/bash` 3.2、签名公证及其余平台延期），经用户明确批准后再推进合并、其余平台构建或发布。
 
 ## 2026-12-24 候选 61484c4 核查、本机隔离验收与 hosted macos-15 容量阻塞
 

@@ -93,6 +93,22 @@ jobs:
         run: python3 build/ci/flyssh-compatibility.py
       - name: Build production frontend
         run: npm --prefix frontend run build
+      - name: Verify remoteHash SFTP readback regression on c492dfe
+        if: github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.before == 'c492dfe169a30694bbdd1f7c6c70d6a150406a50'
+        shell: bash
+        run: |
+          set -euo pipefail
+          baseline=c492dfe169a30694bbdd1f7c6c70d6a150406a50
+          fixture=$(mktemp -d "$RUNNER_TEMP/remote-hash-contrast.XXXXXXXX")
+          git archive "$baseline" | tar -x -C "$fixture"
+          cp internal/remoteagent/remote_hash_test.go "$fixture/internal/remoteagent/"
+          cd "$fixture"
+          result=0
+          go test -mod=vendor -count=1 -v ./internal/remoteagent -run '^TestRemoteHashPrefersRemoteChecksumWithoutSFTPReadback$' > "$RUNNER_TEMP/remote-hash-contrast.log" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/remote-hash-contrast.log"
+          test "$result" = 1
+          grep -q 'REMOTE_HASH_READBACK' "$RUNNER_TEMP/remote-hash-contrast.log"
+          echo 'c492dfe downloaded the entire remote binary back over SFTP Open in remoteHash (REMOTE_HASH_READBACK observed).' >> "$GITHUB_STEP_SUMMARY"
       - name: Test all Go packages using the supported X11 build
         shell: bash
         run: |

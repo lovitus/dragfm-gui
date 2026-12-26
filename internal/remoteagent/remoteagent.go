@@ -24,6 +24,7 @@ import (
 	"github.com/lovitus/dragfm-gui/internal/config"
 	"github.com/lovitus/dragfm-gui/internal/endpoint"
 	"github.com/lovitus/dragfm-gui/internal/transfer"
+	"golang.org/x/crypto/ssh"
 )
 
 const markerName = ".dragfm-owner-v1"
@@ -287,22 +288,11 @@ func InstallHans(ctx context.Context, session *Session, architecture string) (st
 	if session == nil || session.remote == nil {
 		return "", errors.New("remote helper is not running")
 	}
-	payload, expectedHash, err := assets.LinuxHans(architecture)
+	compressed, payload, expectedHash, err := assets.LinuxHansBundle(architecture)
 	if err != nil {
 		return "", err
 	}
-	path := session.remote.Join(session.Directory, "hans")
-	if err := writeAtomic(ctx, session.remote, path, payload, 0700); err != nil {
-		return "", err
-	}
-	actualHash, err := remoteHash(ctx, session.remote, path)
-	if err != nil || actualHash != expectedHash {
-		if err != nil {
-			return "", err
-		}
-		return "", errors.New("remote Hans SHA-256 mismatch")
-	}
-	return path, nil
+	return installBinary(ctx, session.remote, session.Directory, "hans", compressed, payload, expectedHash, "remote Hans SHA-256 mismatch")
 }
 
 func (s *Session) StartHansServer(job, binary, network, identity, lease, passphrase string) (string, error) {
@@ -358,7 +348,7 @@ func start(ctx context.Context, remote *endpoint.Remote, architecture string, el
 		journal = journals[0]
 		registrars = append(registrars, func(record config.WorkspaceRecord) error { return journal(record, false) })
 	}
-	payload, expectedHash, err := assets.LinuxAgent(architecture)
+	compressed, payload, expectedHash, err := assets.LinuxAgentBundle(architecture)
 	if err != nil {
 		return nil, err
 	}
@@ -382,16 +372,9 @@ func start(ctx context.Context, remote *endpoint.Remote, architecture string, el
 		}
 		return failure
 	}
-	binaryPath := remote.Join(directory, "dragfm-agent")
-	if err := writeAtomic(ctx, remote, binaryPath, payload, 0700); err != nil {
+	binaryPath, err := installBinary(ctx, remote, directory, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
+	if err != nil {
 		return nil, cleanup(err)
-	}
-	actualHash, err := remoteHash(ctx, remote, binaryPath)
-	if err != nil || actualHash != expectedHash {
-		if err != nil {
-			return nil, cleanup(err)
-		}
-		return nil, cleanup(errors.New("remote helper SHA-256 mismatch"))
 	}
 	handshakeCtx, stopDeadline := context.WithTimeout(ctx, 15*time.Second)
 	defer stopDeadline()
@@ -502,7 +485,116 @@ func writeAtomic(ctx context.Context, remote endpoint.Endpoint, path string, dat
 	return writer.Commit()
 }
 
+func installBinary(ctx context.Context, remote endpoint.Endpoint, directory, name string, compressed, payload []byte, expectedHash, mismatchMessage string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		return "", errors.New("invalid remote binary name")
+	}
+	if !isSHA256Hex(expectedHash) {
+		return "", errors.New(mismatchMessage)
+	}
+	target := remote.Join(directory, name)
+	// Fast path: stream the already-compressed .gz payload directly over SSH
+	// stdin into gzip -dc and verify SHA-256 on the remote host before atomic
+	// chmod+rename. This avoids uploading uncompressed bytes and reading the
+	// entire binary back over SFTP on high-latency WAN links.
+	if len(compressed) > 0 {
+		tmpName := ".dragfm-bin-" + randomHex(8)
+		script := "set -e; set +x; export LC_ALL=C; unset GZIP; umask 077\n" +
+			"cd -P -- " + quotePOSIX(directory) + "\n" +
+			"tmp=" + quotePOSIX(tmpName) + "\n" +
+			"trap 'command rm -f -- \"$tmp\"' EXIT\n" +
+			"set -C\n" +
+			"command gzip -dc > \"$tmp\"\n" +
+			"actual=$(command sha256sum < \"$tmp\")\n" +
+			"actual=${actual%% *}\n" +
+			"if [ \"$actual\" != " + quotePOSIX(expectedHash) + " ]; then exit 73; fi\n" +
+			"command chmod 0700 -- \"$tmp\"\n" +
+			"command mv -f -- \"$tmp\" " + quotePOSIX(name) + "\n" +
+			"trap - EXIT\n" +
+			"printf '%s\\n' \"$actual\"\n"
+		var stdout bytes.Buffer
+		err := remote.Exec(ctx, workspaceShell(script), endpoint.ExecOptions{Stdin: bytes.NewReader(compressed), Stdout: &stdout})
+		if err == nil {
+			if strings.TrimSpace(stdout.String()) == expectedHash {
+				return target, nil
+			}
+			return "", errors.New(mismatchMessage)
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
+			return "", err
+		}
+		// Exit status 73 means gzip and sha256sum both ran and proved the
+		// written bytes did not match expectedHash: fail closed immediately.
+		if isHashMismatchExit(err) {
+			return "", errors.New(mismatchMessage)
+		}
+	}
+	// Fallback for minimal hosts lacking gzip/sha256sum or exec restrictions.
+	if err := writeAtomic(ctx, remote, target, payload, 0700); err != nil {
+		return "", err
+	}
+	actualHash, err := remoteHash(ctx, remote, target)
+	if err != nil {
+		return "", err
+	}
+	if actualHash != expectedHash {
+		return "", errors.New(mismatchMessage)
+	}
+	return target, nil
+}
+
+func isHashMismatchExit(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sshExit *ssh.ExitError
+	if errors.As(err, &sshExit) && sshExit.ExitStatus() == 73 {
+		return true
+	}
+	var exitStatus interface{ ExitCode() int }
+	if errors.As(err, &exitStatus) && exitStatus.ExitCode() == 73 {
+		return true
+	}
+	return strings.Contains(err.Error(), "exit status 73") || strings.Contains(err.Error(), "exited with status 73")
+}
+
+func isSHA256Hex(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for index := 0; index < len(value); index++ {
+		c := value[index]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func remoteHash(ctx context.Context, remote endpoint.Endpoint, path string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	// Prefer computing SHA-256 on the authenticated remote host rather than
+	// downloading multi-megabyte helper binaries back over SFTP.
+	var stdout bytes.Buffer
+	script := "set -e; set +x; export LC_ALL=C; actual=$(command sha256sum < " + quotePOSIX(path) + "); printf '%s\\n' \"${actual%% *}\""
+	if err := remote.Exec(ctx, workspaceShell(script), endpoint.ExecOptions{Stdout: &stdout}); err == nil {
+		digest := strings.ToLower(strings.TrimSpace(stdout.String()))
+		if isSHA256Hex(digest) {
+			return digest, nil
+		}
+	} else if ctx.Err() != nil {
+		return "", ctx.Err()
+	} else if errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
+		return "", err
+	}
 	reader, err := remote.Open(ctx, path)
 	if err != nil {
 		return "", err
