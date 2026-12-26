@@ -1,0 +1,157 @@
+diff --git b/frontend/src/components/Workspace.tsx a/frontend/src/components/Workspace.tsx
+index 302eeb5..8be0dec 100644
+--- b/frontend/src/components/Workspace.tsx
++++ a/frontend/src/components/Workspace.tsx
+@@ -59,30 +59,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: {
+   const [settings, setSettings] = useState(false)
+   const [operationError, setOperationError] = useState('')
+   const dragCleanup = useRef<(() => void) | null>(null)
+-  const dragGeneration = useRef(0)
+-  const cancelDrag = useCallback(() => {
+-    // Also revoke a released gesture whose preview is still in flight.
+-    ++dragGeneration.current
+-    dragCleanup.current?.()
+-  }, [])
+-  useEffect(() => {
+-    const escape = (event: KeyboardEvent) => {
+-      if (event.key !== 'Escape') return
+-      const dragging = dragCleanup.current !== null
+-      cancelDrag()
+-      if (dragging) { event.preventDefault(); event.stopPropagation() }
+-    }
+-    const hidden = () => { if (document.visibilityState === 'hidden') cancelDrag() }
+-    window.addEventListener('keydown', escape, true)
+-    window.addEventListener('blur', cancelDrag)
+-    document.addEventListener('visibilitychange', hidden)
+-    return () => {
+-      window.removeEventListener('keydown', escape, true)
+-      window.removeEventListener('blur', cancelDrag)
+-      document.removeEventListener('visibilitychange', hidden)
+-      cancelDrag()
+-    }
+-  }, [cancelDrag])
++  useEffect(() => () => dragCleanup.current?.(), [])
+   const runAction = useCallback(async (operation: () => Promise<unknown>): Promise<boolean> => {
+     setOperationError('')
+     try { await operation(); return true }
+@@ -99,7 +76,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: {
+     if (userNavigation) {
+       setDropPreview(null)
+       setDeleteEntry(null)
+-      cancelDrag()
++      dragCleanup.current?.()
+     }
+     listingInFlight.current[pane] = true
+     const current = modelsRef.current[pane]
+@@ -129,7 +106,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: {
+     } finally {
+       if (revision === revisions.current[pane]) listingInFlight.current[pane] = false
+     }
+-  }, [cancelDrag])
++  }, [])
+ 
+   useEffect(() => { void load('left'); void load('right') }, [load])
+   useEffect(() => {
+@@ -219,7 +196,7 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: {
+     let recoveryPath: string | undefined
+     setDropPreview(null)
+     setDeleteEntry(null)
+-    cancelDrag()
++    dragCleanup.current?.()
+     listingInFlight.current[pane] = true
+     const peer: PaneID = pane === 'left' ? 'right' : 'left'
+     const revision = ++revisions.current[pane]
+@@ -255,70 +232,49 @@ export default function Workspace({ initial, onLock, challengeOpen = false }: {
+     const sourceConnectionID = modelsRef.current[pane].listing.connectionID!
+     const sourceRevision = revisions.current[pane]
+     event.preventDefault()
+-    cancelDrag()
+-    const generation = dragGeneration.current
+-    const pointerID = event.pointerId
+-    const captureTarget = (event.currentTarget as HTMLElement).closest<HTMLElement>('.file-viewport')
++    dragCleanup.current?.()
+     document.getSelection()?.removeAllRanges()
+     const startX = event.clientX, startY = event.clientY
+     let started = false
+-    let finished = false
+-    const targetAt = (current: PointerEvent) => {
+-      const under = document.elementFromPoint(current.clientX, current.clientY) as HTMLElement | null
+-      const target = resolveDropTarget(under, pane, { left: modelsRef.current.left.listing.path, right: modelsRef.current.right.listing.path })
+-      return target && paneReady(modelsRef.current[target.pane]) ? target : null
+-    }
++    let latestTarget: { pane: PaneID; directory: string } | null = null
+     const move = (current: PointerEvent) => {
+-      if (current.pointerId !== pointerID) return
+-      // A missed native release must not turn later unpressed movement into
+-      // an unintended drop. Require a new deliberate gesture instead.
+-      if (current.pointerType === 'mouse' && !(current.buttons & 1)) { finish(true); return }
+       if (!started && Math.hypot(current.clientX - startX, current.clientY - startY) < 7) return
+       if (!started) {
+         started = true
+         document.documentElement.classList.add('dragging-files')
+-        // Capture only after the threshold, on a stable viewport rather than
+-        // a virtualized row. Ordinary clicks/double-clicks keep their target.
+-        try { captureTarget?.setPointerCapture?.(pointerID) } catch { /* Global cancellation remains available. */ }
+       }
+-      setDropTarget(targetAt(current))
++      const under = document.elementFromPoint(current.clientX, current.clientY) as HTMLElement | null
++      latestTarget = resolveDropTarget(under, pane, { left: modelsRef.current.left.listing.path, right: modelsRef.current.right.listing.path })
++      if (latestTarget && !paneReady(modelsRef.current[latestTarget.pane])) latestTarget = null
++      setDropTarget(latestTarget)
+       setDrag({ pane, entry, x: current.clientX, y: current.clientY })
+     }
+-    const finish = (cancelled: boolean, target: { pane: PaneID; directory: string } | null = null) => {
+-      if (finished) return
+-      finished = true
+-      if (cancelled && dragGeneration.current === generation) ++dragGeneration.current
+-      window.removeEventListener('pointermove', move, true)
+-      window.removeEventListener('pointerup', up, true)
+-      window.removeEventListener('pointercancel', cancelPointer, true)
+-      captureTarget?.removeEventListener('lostpointercapture', cancelPointer)
++    const finish = (cancelled: boolean) => {
++      window.removeEventListener('pointermove', move)
++      window.removeEventListener('pointerup', up)
++      window.removeEventListener('pointercancel', cancel)
+       document.documentElement.classList.remove('dragging-files')
+       dragCleanup.current = null
+       setDrag(null); setDropTarget(null)
+-      try { if (captureTarget?.hasPointerCapture?.(pointerID)) captureTarget.releasePointerCapture(pointerID) }
+-      catch { /* The native pointer may already have ended; the gesture is cleared. */ }
+-      if (cancelled || !started || !target) return
++      if (cancelled || !started || !latestTarget) return
++      const target = latestTarget
+       const destinationConnectionID = modelsRef.current[target.pane].listing.connectionID!
+       const destinationRevision = revisions.current[target.pane]
+-      const current = () => dragGeneration.current === generation && paneReady(modelsRef.current[pane]) && paneReady(modelsRef.current[target.pane]) &&
++      const current = () => paneReady(modelsRef.current[pane]) && paneReady(modelsRef.current[target.pane]) &&
+         modelsRef.current[pane].listing.connectionID === sourceConnectionID && modelsRef.current[target.pane].listing.connectionID === destinationConnectionID &&
+         revisions.current[pane] === sourceRevision && revisions.current[target.pane] === destinationRevision
+       if (!current()) return
+-      setOperationError('')
+-      void api.prepareDrop(pane, entry.path, target.pane, target.directory, sourceConnectionID, destinationConnectionID)
+-        .then((preview) => { if (current()) setDropPreview(preview) })
+-        .catch((reason) => { if (current()) setOperationError(String(reason)) })
+-    }
+-    const up = (current: PointerEvent) => {
+-      if (current.pointerId !== pointerID) return
+-      finish(current.button !== 0, started ? targetAt(current) : null)
++      void runAction(async () => {
++        const preview = await api.prepareDrop(pane, entry.path, target.pane, target.directory, sourceConnectionID, destinationConnectionID)
++        if (current()) setDropPreview(preview)
++      })
+     }
+-    const cancelPointer = (current: PointerEvent) => { if (current.pointerId === pointerID) finish(true) }
+-    dragCleanup.current = () => finish(true)
+-    window.addEventListener('pointermove', move, true)
+-    window.addEventListener('pointerup', up, true)
+-    window.addEventListener('pointercancel', cancelPointer, true)
+-    captureTarget?.addEventListener('lostpointercapture', cancelPointer)
++    const up = () => finish(false)
++    const cancel = () => finish(true)
++    dragCleanup.current = cancel
++    window.addEventListener('pointermove', move)
++    window.addEventListener('pointerup', up, { once: true })
++    window.addEventListener('pointercancel', cancel, { once: true })
+   }
+ 
+   const transfer = async (move: boolean) => {

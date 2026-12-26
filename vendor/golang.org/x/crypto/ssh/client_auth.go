@@ -713,6 +713,27 @@ func RetryableAuthMethod(auth AuthMethod, maxTries int) AuthMethod {
 	return &retryableAuthMethod{authMethod: auth, maxTries: maxTries}
 }
 
+// WithAuthFallback tries another credential for the same method only after
+// an ordinary rejection that still permits that method. A partial success,
+// transport or protocol error, or change of allowed methods ends this attempt.
+func WithAuthFallback(primary, fallback AuthMethod) AuthMethod {
+	return authFallback{primary: primary, fallback: fallback}
+}
+
+type authFallback struct {
+	primary, fallback AuthMethod
+}
+
+func (a authFallback) method() string { return a.primary.method() }
+
+func (a authFallback) auth(session []byte, user string, c packetConn, rand io.Reader, extensions map[string][]byte) (authResult, []string, error) {
+	result, methods, err := a.primary.auth(session, user, c, rand, extensions)
+	if result == authFailure && err == nil && a.fallback.method() == a.method() && slices.Contains(methods, a.method()) {
+		return a.fallback.auth(session, user, c, rand, extensions)
+	}
+	return result, methods, err
+}
+
 // GSSAPIWithMICAuthMethod is an AuthMethod with "gssapi-with-mic" authentication.
 // See RFC 4462 section 3
 // gssAPIClient is implementation of the GSSAPIClient interface, see the definition of the interface for details.

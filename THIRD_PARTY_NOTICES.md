@@ -10,4 +10,6 @@ dragfm-gui is licensed under GPL-3.0-only.
 - React, xterm.js, and CodeMirror are used by the Wails frontend. Exact versions are pinned in `frontend/package-lock.json`; their upstream licenses apply.
 - Other Go modules and their pinned versions are recorded in `go.mod`, `go.sum`, and `vendor/modules.txt`. Their upstream licenses apply.
 
+The vendored FlySSH connector and Go SSH client include a bounded, same-method fallback for the saved credential of one SSH hop.
+
 No private validation hostnames, credentials, or runner logs are included in this source tree.

@@ -1,0 +1,17 @@
+# Retain withdrawal, late-event suppression and the new prompt's enabled state.
+# Withdraw only the old RPC response's ownership checks, so the second prompt
+# is genuinely active before the original rejection contaminates its error UI.
+diff --git a/frontend/src/App.tsx b/frontend/src/App.tsx
+--- a/frontend/src/App.tsx
++++ b/frontend/src/App.tsx
+@@ -69,8 +69,8 @@
+       if (skip) await api.skipChallenge(challenge.id)
+       else await api.resolveChallenge(challenge.id, accepted, challengeValue, challengeSave)
+       setChallenges((queue) => queue.filter((item) => item.id !== challenge.id))
+-    } catch (reason) { if (currentChallenge.current === challenge.id) setChallengeError(String(reason)) }
+-    finally { if (currentChallenge.current === challenge.id) setChallengeBusy(false) }
++    } catch (reason) { setChallengeError(String(reason)) }
++    finally { setChallengeBusy(false) }
+   }
+ 
+   if (!status) return <div className="app-loading"><span className="logo">df</span><p>{error || '正在加载安全工作区…'}</p></div>

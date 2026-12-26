@@ -1,0 +1,49 @@
+# Temporary hosted control: remove only failed-switch recovery and navigation-token ownership.
+# Keep current component/RPC contracts, connection binding and test fixtures.
+diff --git a/frontend/src/components/Workspace.tsx b/frontend/src/components/Workspace.tsx
+--- a/frontend/src/components/Workspace.tsx
++++ b/frontend/src/components/Workspace.tsx
+@@ -193,7 +193,6 @@
+     const navigationID = cwdGates.current[pane].begin()
+     cwdGates.current[pane].clear(navigationID)
+     const originalConnectionID = modelsRef.current[pane].listing.connectionID
+-    let recoveryPath: string | undefined
+     setDropPreview(null)
+     setDeleteEntry(null)
+     dragCleanup.current?.()
+@@ -214,7 +213,6 @@
+       if (observed && observed.connectionID === originalConnectionID && modelsRef.current[pane].listing.connectionID === originalConnectionID && observed.path !== modelsRef.current[pane].listing.path) {
+         // The previous PTY remained live while the new connection failed.
+         // Replay only its latest location, never a location from another host.
+-        recoveryPath = observed.path
+         setOperationError(String(reason))
+       }
+       setModels((old) => ({ ...old, [pane]: { ...old[pane], loading: false, error: String(reason) } }))
+@@ -222,7 +220,6 @@
+       if (revision === revisions.current[pane]) {
+         listingInFlight.current[pane] = false
+         switching.current[pane] = false
+-        if (recoveryPath !== undefined) void load(pane, recoveryPath, undefined, false, true)
+       }
+     }
+   }
+diff --git a/frontend/src/cwdGate.ts b/frontend/src/cwdGate.ts
+--- a/frontend/src/cwdGate.ts
++++ b/frontend/src/cwdGate.ts
+@@ -7,13 +7,12 @@
+   get current(): number { return this.navigation }
+   begin(): number { this.listing = true; this.target = null; return ++this.navigation }
+   resolve(path: string, previous: string): void { this.listing = false; this.target = path === previous ? null : path }
++  clear(_navigation?: number): boolean {
+-  clear(navigation?: number): boolean {
+-    if (navigation !== undefined && navigation !== this.navigation) return false
+     this.listing = false; this.target = null
+     return true
+   }
++  accept(path: string, _navigation?: number): boolean {
++    if (this.listing || (this.target !== null && path !== this.target)) return false
+-  accept(path: string, navigation?: number): boolean {
+-    if ((navigation !== undefined && navigation !== this.navigation) || this.listing || (this.target !== null && path !== this.target)) return false
+     this.target = null
+     return true
+   }

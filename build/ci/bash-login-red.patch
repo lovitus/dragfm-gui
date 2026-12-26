@@ -1,0 +1,139 @@
+# One-time hosted contrast: withdraw only this batch's Bash launch changes.
+# Keep the same native-reference and Local/SSH PTY fixtures and all assertions.
+# Expected: six BASH_LOGIN_STATE_MISMATCH leaves; four original startup controls pass.
+
+diff --git b/internal/endpoint/local_pty_unix.go a/internal/endpoint/local_pty_unix.go
+index 38bb25b..0c57c32 100644
+--- b/internal/endpoint/local_pty_unix.go
++++ a/internal/endpoint/local_pty_unix.go
+@@ -10,8 +10,6 @@ import (
+ 	"os"
+ 	"os/exec"
+ 	"path/filepath"
+-	"runtime"
+-	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"syscall"
+@@ -84,9 +82,6 @@ func localLoginCommand(shell, nonce string) (*exec.Cmd, string, error) {
+ 		command.Env = append(os.Environ(), "__DRAGFM_ZDOTDIR="+original, "__DRAGFM_ZDOTDIR_SET="+set, "ZDOTDIR="+directory)
+ 		return command, directory, nil
+ 	case "bash":
+-		if _, set := os.LookupEnv("POSIXLY_CORRECT"); set || strings.Contains(":"+os.Getenv("SHELLOPTS")+":", ":posix:") {
+-			return nil, "", errors.New("Bash 自动目录同步不支持显式 POSIX 启动模式（POSIXLY_CORRECT / SHELLOPTS=posix）；未修改用户环境")
+-		}
+ 		file, err := os.CreateTemp("", "dragfm-bashrc-*")
+ 		if err != nil {
+ 			return nil, "", err
+@@ -102,23 +97,7 @@ func localLoginCommand(shell, nonce string) (*exec.Cmd, string, error) {
+ 			_ = os.Remove(path)
+ 			return nil, "", err
+ 		}
+-		command := exec.Command(shell, "--posix", "--login", "-i")
+-		// SIP protects Apple's patched Bash; also recognize a symlink/PATH
+-		// spelling of that same executable. Other GNU installations use ENV.
+-		if runtime.GOOS == "darwin" {
+-			selected, selectedErr := os.Stat(command.Path)
+-			apple, appleErr := os.Stat("/bin/bash")
+-			if selectedErr == nil && appleErr == nil && os.SameFile(selected, apple) {
+-				return exec.Command(shell, "--noprofile", "--rcfile", path, "-i"), path, nil
+-			}
+-		}
+-		env, envSet := os.LookupEnv("ENV")
+-		_, histfileSet := os.LookupEnv("HISTFILE")
+-		command.Env = append(os.Environ(), "__DRAGFM_BASH_LOGIN=1", "__DRAGFM_BASH_INIT_FILE="+path,
+-			"ENV=${__DRAGFM_BASH_INIT_FILE}", "__DRAGFM_BASH_ENV="+env,
+-			"__DRAGFM_BASH_ENV_SET="+strconv.FormatBool(envSet), "__DRAGFM_BASH_HISTFILE_SET="+strconv.FormatBool(histfileSet),
+-			"__DRAGFM_BASH_INHERIT_ERREXIT="+strconv.FormatBool(strings.Contains(":"+os.Getenv("BASHOPTS")+":", ":inherit_errexit:")))
+-		return command, path, nil
++		return exec.Command(shell, "--noprofile", "--rcfile", path, "-i"), path, nil
+ 	case "fish":
+ 		return exec.Command(shell, "-l", "-i", "-C", fishCWDHook(nonce)), "", nil
+ 	default:
+diff --git b/internal/endpoint/shell.go a/internal/endpoint/shell.go
+index 2c450e2..fa7e3df 100644
+--- b/internal/endpoint/shell.go
++++ a/internal/endpoint/shell.go
+@@ -3,29 +3,12 @@ package endpoint
+ // bashStartup runs the login files in the interactive process itself. A
+ // non-interactive `bash -lc 'exec bash -i'` loses aliases, functions and shell
+ // options, and takes the wrong branch of profiles that inspect $-.
+-// Standard GNU Bash enters through ENV in --posix --login mode (the mechanism
+-// used by kitty/Ghostty). Restore normal Bash semantics before user profiles,
+-// while retaining the real login_shell flag and native logout behavior.
+-// Apple's system Bash disables that ENV path and retains the rcfile fallback.
++// Bash ignores --rcfile in login mode, so (like VS Code's integration) we
++// reproduce its documented profile order with --rcfile, not a second shell.
++// This loads the login environment; it does not set Bash's readonly login_shell
++// flag. In particular we do not pretend to run .bash_logout on exit.
+ func bashStartup(nonce string) string {
+-	return `if [ "${__DRAGFM_BASH_LOGIN-}" = 1 ]; then
+-  builtin set +o posix
+-  if [ "${__DRAGFM_BASH_INHERIT_ERREXIT-}" != true ]; then
+-    builtin shopt -u inherit_errexit 2>/dev/null || :
+-  fi
+-  if [ "${__DRAGFM_BASH_ENV_SET-}" = true ]; then
+-    builtin export ENV="$__DRAGFM_BASH_ENV"
+-  else
+-    builtin unset ENV
+-  fi
+-  if [ "${__DRAGFM_BASH_HISTFILE_SET-}" != true ]; then
+-    HISTFILE=$HOME/.bash_history
+-    builtin export -n HISTFILE
+-  fi
+-  builtin unset __DRAGFM_BASH_LOGIN __DRAGFM_BASH_INIT_FILE __DRAGFM_BASH_INHERIT_ERREXIT
+-  builtin unset __DRAGFM_BASH_ENV __DRAGFM_BASH_ENV_SET __DRAGFM_BASH_HISTFILE_SET
+-fi
+-if [ -r /etc/profile ]; then . /etc/profile; fi
++	return `if [ -r /etc/profile ]; then . /etc/profile; fi
+ for __dragfm_profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+   if [ -r "$__dragfm_profile" ]; then
+     . "$__dragfm_profile"
+diff --git b/internal/endpoint/ssh.go a/internal/endpoint/ssh.go
+index 61a8575..c02976c 100644
+--- b/internal/endpoint/ssh.go
++++ a/internal/endpoint/ssh.go
+@@ -779,42 +779,7 @@ func (r *Remote) remoteLoginCommand(ctx context.Context, shell, nonce string) (s
+ 		if err := write("bashrc", bashStartup(nonce)); err != nil {
+ 			return fail(err)
+ 		}
+-		// Decide on the remote machine, not the GUI platform. The native Mac
+-		// fixture (and system Bash aliases) must retain Apple's rcfile path.
+-		command := `{
+-command -v printenv >/dev/null || { printf '%s\n' 'Bash login integration requires printenv' >&2; exit 1; }
+-__DRAGFM_BASH_ENV_SET=false
+-__DRAGFM_BASH_HISTFILE_SET=false
+-__DRAGFM_BASH_INHERIT_ERREXIT=false
+-__dragfm_posix=false
+-for __dragfm_name in POSIXLY_CORRECT SHELLOPTS BASHOPTS ENV HISTFILE; do
+-  if __dragfm_value=$(command printenv "$__dragfm_name"); then :; else
+-    case $? in
+-      1) continue;;
+-      *) printf '%s\n' 'Cannot read exported Bash startup state' >&2; exit 1;;
+-    esac
+-  fi
+-  case $__dragfm_name in
+-    ENV) __DRAGFM_BASH_ENV_SET=true;;
+-    HISTFILE) __DRAGFM_BASH_HISTFILE_SET=true;;
+-    BASHOPTS) case ":$__dragfm_value:" in *:inherit_errexit:*) __DRAGFM_BASH_INHERIT_ERREXIT=true;; esac;;
+-    SHELLOPTS) case ":$__dragfm_value:" in *:posix:*) __dragfm_posix=true;; esac;;
+-    POSIXLY_CORRECT) __dragfm_posix=true;;
+-  esac
+-done
+-if [ "$__dragfm_posix" = true ]; then
+-  printf '%s\n' 'Bash automatic cwd integration does not support explicit POSIX startup mode; environment was not changed' >&2
+-  exit 1
+-fi
+-unset __dragfm_name __dragfm_value __dragfm_posix
+-__dragfm_shell=$(command -v ` + shellQuote(shell) + `) || exit 1
+-__dragfm_system=$(uname -s) || exit 1
+-if [ "$__dragfm_shell" -ef /bin/bash ] && [ "$__dragfm_system" = Darwin ]; then
+-  exec ` + shellQuote(shell) + " --noprofile --rcfile " + shellQuote(rc) + ` -i
+-fi
+-unset __dragfm_shell __dragfm_system
+-export __DRAGFM_BASH_ENV_SET __DRAGFM_BASH_HISTFILE_SET __DRAGFM_BASH_INHERIT_ERREXIT
+-__DRAGFM_BASH_ENV=${ENV-} __DRAGFM_BASH_LOGIN=1 __DRAGFM_BASH_INIT_FILE=` + shellQuote(rc) + ` ENV='${__DRAGFM_BASH_INIT_FILE}' exec ` + shellQuote(shell) + " --posix --login -i\n}"
++		command := "exec " + shellQuote(shell) + " --noprofile --rcfile " + shellQuote(rc) + " -i"
+ 		return command, directory, nil
+ 	case "zsh":
+ 		for _, file := range []string{".zshenv", ".zprofile", ".zshrc", ".zlogin"} {

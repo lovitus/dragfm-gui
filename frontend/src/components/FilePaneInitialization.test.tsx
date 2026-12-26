@@ -13,9 +13,10 @@ it('waits for saved SSH endpoint reconnection before mounting its PTY and keeps 
   }
   const { rerender } = render(<FilePane {...props} />)
   expect(screen.queryByTestId('pty-right')).toBeNull()
-  rerender(<FilePane {...props} model={{ ...props.model, loading: false }} />)
+  const connected = { ...props.model, listing: { ...props.model.listing, connectionID: 7 }, loading: false }
+  rerender(<FilePane {...props} model={connected} />)
   await waitFor(() => expect(screen.getByTestId('pty-right')).toBeInTheDocument())
   const terminal = screen.getByTestId('pty-right')
-  rerender(<FilePane {...props} />)
+  rerender(<FilePane {...props} model={{ ...connected, loading: true }} />)
   expect(screen.getByTestId('pty-right')).toBe(terminal)
 })

@@ -1,10 +1,10 @@
 package webgui
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -12,12 +12,12 @@ import (
 	"github.com/lovitus/dragfm-gui/internal/endpoint"
 )
 
-func (a *App) StartTerminal(paneID PaneID, directory string, rows, columns int) (string, error) {
+func (a *App) StartTerminal(paneID PaneID, directory string, rows, columns int, expectedConnection uint64) (string, error) {
 	ctx, cancel, generation, err := a.activeContext(context.Background())
 	if err != nil {
 		return "", err
 	}
-	pane, err := a.pane(paneID)
+	pane, err := a.paneForConnection(paneID, expectedConnection)
 	if err != nil {
 		cancel()
 		return "", err
@@ -36,15 +36,18 @@ func (a *App) StartTerminal(paneID PaneID, directory string, rows, columns int) 
 	if directory == "" {
 		directory = pane.path
 	}
-	pty, err := provider.OpenPTY(ctx, directory, a.endpointShell(pane.name), uint(rows), uint(columns))
+	pty, err := provider.OpenPTY(ctx, directory, pane.shell, uint(rows), uint(columns))
 	if err != nil {
 		cancel()
 		return "", err
 	}
-	session := &terminalSession{id: a.nextID("terminal"), pane: paneID, pty: pty, cancel: cancel, ctx: ctx, endpoint: pane.endpoint}
+	session := &terminalSession{id: a.nextID("terminal"), pane: paneID, pty: pty, cancel: cancel, ctx: ctx, endpoint: pane.endpoint, connection: pane.connection}
+	// Startup files can read from stdin. Only the first shell-owned prompt
+	// marker authorizes a GUI navigation, never the mere existence of a PTY.
+	session.busy.Store(true)
 	a.mu.Lock()
 	current := a.panes[paneID]
-	if a.store == nil || a.locking || generation != a.generation || current == nil || current.endpoint != pane.endpoint {
+	if a.store == nil || a.locking || generation != a.generation || current == nil || current.stale || current.connection != pane.connection || current.endpoint != pane.endpoint {
 		a.mu.Unlock()
 		cancel()
 		_ = pty.Close()
@@ -77,15 +80,6 @@ func (a *App) TerminalReady(sessionID string) error {
 	return nil
 }
 
-func (a *App) endpointShell(name string) string {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	if host, ok := a.document.HostByName(name); ok {
-		return host.Shell
-	}
-	return ""
-}
-
 func (a *App) TerminalInput(sessionID, data string) error {
 	session, err := a.terminal(sessionID)
 	if err != nil {
@@ -111,7 +105,15 @@ func (a *App) TerminalResize(sessionID string, rows, columns int) error {
 	return session.pty.Resize(uint(rows), uint(columns))
 }
 
+type terminalNavigation struct {
+	hooked bool
+	result chan string
+}
+
 func (a *App) TerminalChangeDirectory(sessionID, directory string) error {
+	if strings.ContainsRune(directory, 0) {
+		return errors.New("目录路径不能包含 NUL")
+	}
 	session, err := a.terminal(sessionID)
 	if err != nil {
 		return err
@@ -121,19 +123,79 @@ func (a *App) TerminalChangeDirectory(sessionID, directory string) error {
 		return err
 	}
 	session.writeMu.Lock()
-	defer session.writeMu.Unlock()
-	if !session.busy.CompareAndSwap(false, true) {
-		return errors.New("终端正在编辑输入或执行命令；未向程序注入 cd，请先返回 Shell 提示符")
+	request, err := session.sendNavigation(abs)
+	session.writeMu.Unlock()
+	if err != nil {
+		return err
 	}
-	_, err = io.WriteString(session.pty.Input(), terminalCDForEndpoint(session.endpoint, abs))
-	return err
+
+	// A successful write only delivered the request. Resolve this RPC on the
+	// shell's own prompt so that a failed cd takes the same UI recovery path
+	// as a refused request. Never hold the input lock while awaiting the shell.
+	select {
+	case actual := <-request.result:
+		if actual != abs {
+			return errors.New("终端未进入所选目录，文件栏将跟随 Shell 的实际目录")
+		}
+		return nil
+	case <-session.ctx.Done():
+		return session.ctx.Err()
+	case <-time.After(30 * time.Second):
+		session.navigation.CompareAndSwap(request, nil)
+		return errors.New("等待 Shell 确认目录超时，收到新提示符后将重新同步")
+	}
+}
+
+func (session *terminalSession) sendNavigation(abs string) (*terminalNavigation, error) {
+	if session.navigation.Load() != nil || !session.busy.CompareAndSwap(false, true) {
+		return nil, errors.New("终端正在编辑输入或执行命令；未向程序注入 cd，请先返回 Shell 提示符")
+	}
+	navigator, hooked := session.pty.(endpoint.PTYDirectoryNavigator)
+	request := &terminalNavigation{hooked: hooked, result: make(chan string, 1)}
+	// Publish before the atomic control-file rename. The shell may process
+	// it during a redraw before the remote write has returned.
+	session.navigation.Store(request)
+	if hooked {
+		if navErr := navigator.NavigateDirectory(session.ctx, abs); navErr == nil {
+			if session.navigation.Load() != request {
+				return request, nil
+			}
+		} else if errors.Is(navErr, endpoint.ErrPTYNavigationUnsupported) {
+			request = &terminalNavigation{result: request.result}
+			session.navigation.Store(request)
+		} else {
+			session.navigation.CompareAndSwap(request, nil)
+			session.busy.Store(false)
+			return nil, navErr
+		}
+	}
+	input := "\n"
+	if !request.hooked {
+		input = terminalCDForEndpoint(session.endpoint, abs)
+	}
+	_, err := io.WriteString(session.pty.Input(), input)
+	if err != nil {
+		session.navigation.CompareAndSwap(request, nil)
+		session.busy.Store(false)
+	}
+	return request, err
 }
 
 func terminalCDCommand(directory string) string {
-	// The final erase-line sequence removes the program-generated command from
-	// xterm's visible buffer before the shell draws its new prompt. User-entered
-	// commands and scrollback are not cleared.
-	return "cd -- " + shellQuote(directory) + "; printf '\\033[2K\\r'\n"
+	// Keep the navigation as an ordinary, readable command in the transcript.
+	// Erasing after Enter clears a different physical line and cannot repair
+	// wrapped prompts. Only the shell/line editor owns cursor positioning.
+	if strings.IndexFunc(directory, func(char rune) bool { return char < 32 || char == 127 }) >= 0 {
+		// Raw control bytes are line-editor keystrokes, even inside quotes.
+		// Decode after parsing instead; '/.' keeps trailing newlines from being
+		// stripped by command substitution without changing the directory.
+		var encoded strings.Builder
+		for _, char := range []byte(directory + "/.") {
+			fmt.Fprintf(&encoded, "\\0%03o", char)
+		}
+		return "cd -- \"$(command printf '%b' " + shellQuote(encoded.String()) + ")\"\n"
+	}
+	return "cd -- " + endpoint.QuoteShellArgument(directory) + "\n"
 }
 
 func (a *App) CloseTerminal(sessionID string) {
@@ -150,6 +212,12 @@ func (a *App) CloseTerminal(sessionID string) {
 func (a *App) terminal(sessionID string) (*terminalSession, error) {
 	a.mu.RLock()
 	session := a.terminals[sessionID]
+	if session != nil {
+		pane := a.panes[session.pane]
+		if pane == nil || pane.stale || pane.connection != session.connection || pane.endpoint != session.endpoint {
+			session = nil
+		}
+	}
 	a.mu.RUnlock()
 	if session == nil {
 		return nil, errors.New("PTY 会话已经关闭")
@@ -159,11 +227,19 @@ func (a *App) terminal(sessionID string) (*terminalSession, error) {
 
 func (a *App) pumpTerminal(session *terminalSession) {
 	defer a.finishTerminal(session.id)
-	filtered := filterCWDMarkers(session.pty.Output(), func(directory string) {
+	filtered := endpoint.FilterCWDPrompts(session.pty.Output(), session.pty.CWDNonce(), func(directory string, consumed bool) {
+		request := session.navigation.Load()
+		if request != nil && request.hooked && !consumed {
+			// A delayed redraw cannot acknowledge a control file it did not read.
+			return
+		}
 		session.busy.Store(false)
+		if request != nil && session.navigation.CompareAndSwap(request, nil) {
+			request.result <- directory
+		}
 		a.mu.Lock()
 		pane := a.panes[session.pane]
-		if a.store == nil || a.locking || a.terminals[session.id] != session || pane == nil || pane.endpoint != session.endpoint {
+		if a.store == nil || a.locking || a.terminals[session.id] != session || pane == nil || pane.stale || pane.connection != session.connection || pane.endpoint != session.endpoint {
 			a.mu.Unlock()
 			return
 		}
@@ -179,9 +255,7 @@ func (a *App) pumpTerminal(session *terminalSession) {
 		a.requestSave()
 		a.emit("terminal:cwd", terminalCWDModel{Session: session.id, Pane: session.pane, Path: directory, Sequence: session.cwdSequence.Add(1)})
 	})
-	if closer, ok := filtered.(io.Closer); ok {
-		defer closer.Close()
-	}
+	defer filtered.Close()
 	chunks := make(chan []byte, 16)
 	go func() {
 		defer close(chunks)
@@ -241,86 +315,6 @@ func (a *App) finishTerminal(sessionID string) {
 		session.cancel()
 		_ = session.pty.Close()
 	}
-}
-
-func filterCWDMarkers(source io.Reader, update func(string)) io.Reader {
-	reader, writer := io.Pipe()
-	go func() {
-		defer writer.Close()
-		prefix := []byte("\x1b]777;dragfm-cwd=")
-		buffer := make([]byte, 32*1024)
-		pending := make([]byte, 0, 32*1024)
-		for {
-			count, err := source.Read(buffer)
-			if count > 0 {
-				pending = append(pending, buffer[:count]...)
-				for {
-					start := bytes.Index(pending, prefix)
-					if start < 0 {
-						keep := matchingPrefixSuffix(pending, prefix)
-						if len(pending) > keep {
-							if _, writeErr := writer.Write(pending[:len(pending)-keep]); writeErr != nil {
-								return
-							}
-							pending = append([]byte(nil), pending[len(pending)-keep:]...)
-						}
-						break
-					}
-					end := bytes.IndexByte(pending[start+len(prefix):], 7)
-					if end < 0 {
-						if len(pending) > 64*1024 {
-							if _, writeErr := writer.Write(pending); writeErr != nil {
-								return
-							}
-							pending = pending[:0]
-							break
-						}
-						if start > 0 {
-							if _, writeErr := writer.Write(pending[:start]); writeErr != nil {
-								return
-							}
-							pending = append([]byte(nil), pending[start:]...)
-						}
-						break
-					}
-					end += start + len(prefix)
-					if _, writeErr := writer.Write(pending[:start]); writeErr != nil {
-						return
-					}
-					update(string(pending[start+len(prefix) : end]))
-					pending = append([]byte(nil), pending[end+1:]...)
-				}
-			}
-			if err != nil {
-				if len(pending) > 0 {
-					if _, writeErr := writer.Write(pending); writeErr != nil {
-						return
-					}
-				}
-				if !errors.Is(err, io.EOF) {
-					_ = writer.CloseWithError(err)
-				}
-				return
-			}
-		}
-	}()
-	return reader
-}
-
-// matchingPrefixSuffix returns only the suffix that can genuinely be the
-// beginning of a split marker. Keeping len(prefix)-1 bytes unconditionally
-// delays the tail of every shell prompt until the next PTY write.
-func matchingPrefixSuffix(data, prefix []byte) int {
-	maximum := len(prefix) - 1
-	if len(data) < maximum {
-		maximum = len(data)
-	}
-	for size := maximum; size > 0; size-- {
-		if bytes.Equal(data[len(data)-size:], prefix[:size]) {
-			return size
-		}
-	}
-	return 0
 }
 
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }

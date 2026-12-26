@@ -1,0 +1,45 @@
+# One-time hosted negative control; apply only to the disposable worktree.
+# Withdraw only QueueCommand's task-owned SSH connection. Keep the original
+# command, real SSH/SFTP/PTY fixtures, queue, cancellation budget, unknown-exit
+# error and every assertion. Setup/compiler/timeouts never count as old red.
+# Expected leaf: TestQueuedSSHCommandCancellationKeepsWorkspaceAndPendingTransfer
+# Expected marker after a running child, pending copy and held SSH reply:
+# SSH_COMMAND_CANCEL_CLOSED_WORKSPACE
+
+diff --git a/internal/webgui/files.go b/internal/webgui/files.go
+--- a/internal/webgui/files.go
++++ b/internal/webgui/files.go
+@@ -337,23 +337,7 @@ func (a *App) QueueCommand(target, command string, expectedConnection uint64, di
+ 			return "", err
+ 		}
+ 	}
+-	return a.submitFor(generation, jobs.Job{Description: "命令 · " + name + " · $ " + command, Run: func(ctx context.Context, emit func(jobs.Update)) (resultErr error) {
+-		commandEndpoint := selected
+-		if remote, ok := selected.(*endpoint.Remote); ok {
+-			// Cancellation may need to close the whole SSH transport. Open an
+-			// owned copy only when this job starts, using its admitted route and
+-			// pins; browsing, PTY and already-pending jobs retain their original.
+-			owned, err := remote.Fork(ctx)
+-			if err != nil {
+-				return fmt.Errorf("建立命令专用 SSH 连接: %w", err)
+-			}
+-			defer func() {
+-				if err := owned.Close(); err != nil {
+-					resultErr = errors.Join(resultErr, fmt.Errorf("清理命令专用 SSH 连接: %w", err))
+-				}
+-			}()
+-			commandEndpoint = owned
+-		}
++	return a.submitFor(generation, jobs.Job{Description: "命令 · " + name + " · $ " + command, Run: func(ctx context.Context, emit func(jobs.Update)) error {
+ 		settings := a.settingsFor(ctx)
+ 		settings.secretMu.RLock()
+ 		secrets := knownSecrets(settings.document, settings.passwords, settings.master, settings.extraSecret...)
+@@ -367,7 +351,7 @@ func (a *App) QueueCommand(target, command string, expectedConnection uint64, di
+ 		defer stderr.Close()
+ 		defer stdout.Close()
+ 		emit(jobs.Update{Stage: "command", Indeterminate: true, Message: "命令执行中"})
+-		err := commandEndpoint.Exec(ctx, command, endpoint.ExecOptions{Directory: directory, Stdout: stdout, Stderr: stderr})
++		err := selected.Exec(ctx, command, endpoint.ExecOptions{Directory: directory, Stdout: stdout, Stderr: stderr})
+ 		stdout.Close()
+ 		stderr.Close()
+ 		output.Close()

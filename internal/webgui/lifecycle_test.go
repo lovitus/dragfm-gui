@@ -27,6 +27,18 @@ func unlockedTestApp(t *testing.T) *App {
 	return app
 }
 
+func testPaneConnection(t *testing.T, app *App, id PaneID) uint64 {
+	t.Helper()
+	pane, err := app.pane(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pane.connection == 0 {
+		t.Fatal("fixture has no displayed connection identity")
+	}
+	return pane.connection
+}
+
 func TestEveryFrontendRPCExistsOnNativeApp(t *testing.T) {
 	source, err := os.ReadFile("../../frontend/src/api.ts")
 	if err != nil {
@@ -72,7 +84,7 @@ func TestLockDrainsCancelledHistoryAndUnlockUsesFreshQueue(t *testing.T) {
 	if err := app.Lock(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.QueueCommand("控制机", "echo must-not-run"); err == nil {
+	if _, err := app.QueueCommand("控制机", "echo must-not-run", 0, ""); err == nil {
 		t.Fatal("locked application accepted a command")
 	}
 	if _, err := app.JobSnapshot(); err == nil {
@@ -132,7 +144,7 @@ func TestTerminalWaitsForReadyBeforeEmittingInitialPrompt(t *testing.T) {
 			}
 		}
 	}
-	id, err := app.StartTerminal(LeftPane, t.TempDir(), 24, 80)
+	id, err := app.StartTerminal(LeftPane, t.TempDir(), 24, 80, testPaneConnection(t, app, LeftPane))
 	if err != nil {
 		t.Fatal(err)
 	}
