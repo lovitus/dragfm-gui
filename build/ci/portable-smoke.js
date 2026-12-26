@@ -125,7 +125,12 @@
       await navigate('left', p.source); await navigate('right', p.target);
       layout(); checks.push('visible hit-tested rows and metadata columns; file/PTY geometry');
       const transfer = async (name, choice) => {
-        const source = hit(await wait('source row', () => row('left', name)));
+        const sourceRow = await wait('source row', () => row('left', name));
+        if (p.platform === 'windows') {
+          await activateRow(sourceRow);
+          await wait('source selection', () => sourceRow.classList.contains('selected'));
+        }
+        const source = hit(sourceRow);
         const destination = hit(await wait('destination row', () => row('right', 'archive')));
         await nativeInput('down', source);
         await nativeInput('drag', destination);
@@ -176,6 +181,17 @@
     const history = (await api.Bootstrap()).history;
     window.runtime.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: true, phase: p.phase, checks, historyIDs: history.map((j) => j.id) }));
   } catch (error) {
-    window.runtime?.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: false, phase: p.phase, stage, checks, error: String(error).replaceAll(p.password, '[redacted]') }));
+    const redact = (value) => String(value ?? '').replaceAll(p.password, '[redacted]');
+    const diagnostics = {
+      cwd,
+      leftInput: pane('left')?.querySelector('.path-form input')?.value || '',
+      leftTerminalError: redact(pane('left')?.querySelector('.terminal-error')?.textContent || ''),
+      rightTerminalError: redact(pane('right')?.querySelector('.terminal-error')?.textContent || ''),
+      leftTermTail: redact((terminalData.left || '').slice(-600)),
+      draggingFiles: document.documentElement.classList.contains('dragging-files'),
+      dropTargets: [...document.querySelectorAll('.drop-target')].map((el) => el.getAttribute('data-file-path')),
+      viewport: { width: window.innerWidth, height: window.innerHeight, outerWidth: window.outerWidth, outerHeight: window.outerHeight, dpr: window.devicePixelRatio },
+    };
+    window.runtime?.EventsEmit('__dragfm_native_smoke_result__', JSON.stringify({ success: false, phase: p.phase, stage, checks, diagnostics, error: redact(error) }));
   }
 })();

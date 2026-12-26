@@ -87,7 +87,7 @@ func (a *App) TerminalInput(sessionID, data string) error {
 	}
 	session.writeMu.Lock()
 	defer session.writeMu.Unlock()
-	if data != "" {
+	if data != "" && !isTerminalProtocolResponse(data) {
 		session.busy.Store(true)
 	}
 	_, err = io.WriteString(session.pty.Input(), data)
@@ -134,7 +134,7 @@ func (a *App) TerminalChangeDirectory(sessionID, directory string) error {
 	// as a refused request. Never hold the input lock while awaiting the shell.
 	select {
 	case actual := <-request.result:
-		if actual != abs {
+		if !sameTerminalDirectory(session.endpoint, actual, abs) {
 			return errors.New("终端未进入所选目录，文件栏将跟随 Shell 的实际目录")
 		}
 		return nil

@@ -195,10 +195,13 @@ def main() -> None:
                     native_input.restore_display()
                 finally:
                     try:
-                        (evidence / 'OS_INPUT_ACTIONS.json').write_text(json.dumps({
+                        actions_payload = {
                             'actions': native_input.counts,
                             'screen': native_input.screen_size,
-                        }, ensure_ascii=True, indent=2) + '\n')
+                        }
+                        if getattr(native_input, 'last_windows_geometry', None):
+                            actions_payload['windowsGeometry'] = native_input.last_windows_geometry
+                        (evidence / 'OS_INPUT_ACTIONS.json').write_text(json.dumps(actions_payload, ensure_ascii=True, indent=2) + '\n')
                     finally:
                         shutil.rmtree(root)
 
