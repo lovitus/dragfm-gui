@@ -88,6 +88,9 @@ jobs:
           if [ "$TARGET_OS" = linux ]; then
             GDK_BACKEND=x11 dbus-run-session -- xvfb-run -a -s '-screen 0 1920x1080x24' python build/ci/portable-smoke.py platform-output/dragfm-gui
           elif [ "$TARGET_OS" = windows ]; then
+            # Dismiss Windows 11 first-boot "Microsoft account" OOBE overlay
+            # (Windows.UI.Core.CoreWindow) that sits fullscreen on hosted ARM runners.
+            powershell.exe -NoProfile -Command 'foreach ($p in @("WWAHost","CloudExperienceHostBroker","UserOOBEBroker")) { Get-Process -Name $p -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }' || true
             python build/ci/portable-smoke.py platform-output/dragfm-gui.exe
           else
             "$RUNNER_TEMP/dragfm-portable-python/bin/python" build/ci/portable-smoke.py platform-output/dragfm-gui

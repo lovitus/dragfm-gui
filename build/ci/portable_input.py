@@ -139,6 +139,8 @@ def _configure_win32() -> tuple[Any, Any]:
     user32.OpenInputDesktop.restype = wintypes.HANDLE
     user32.CloseDesktop.argtypes = [wintypes.HANDLE]
     user32.CloseDesktop.restype = wintypes.BOOL
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostMessageW.restype = wintypes.BOOL
 
     kernel32.GetCurrentThreadId.argtypes = []
     kernel32.GetCurrentThreadId.restype = wintypes.DWORD
@@ -201,6 +203,12 @@ class PortableInput:
             self.native.prepare_display()
             bounds = self.native.quartz.CGDisplayBounds(self.native.quartz.CGMainDisplayID())
             self.screen_size = {"width": int(bounds.size.width), "height": int(bounds.size.height)}
+        elif os.name == "nt" and self._win_user32 is not None:
+            fg = self._win_user32.GetForegroundWindow()
+            info = _win_window_info(self._win_user32, fg)
+            if info["class"] == "Windows.UI.Core.CoreWindow" and info["title"] == "Microsoft account":
+                self._win_user32.PostMessageW(fg, 0x0010, 0, 0)
+                time.sleep(0.3)
 
     def restore_display(self) -> None:
         if self.native is not None:
