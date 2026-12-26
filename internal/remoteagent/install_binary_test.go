@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -209,6 +210,9 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 		var execCalls atomic.Int32
 		writerActive := make(chan struct{})
 		releaseWriter := make(chan struct{})
+		var releaseOnce sync.Once
+		release := func() { releaseOnce.Do(func() { close(releaseWriter) }) }
+		defer release()
 		ep := &spyInstallEndpoint{
 			Endpoint: baseEp,
 			onExec: func(ctx context.Context, command string, options endpoint.ExecOptions) error {
@@ -217,18 +221,23 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 					// Simulate missing gzip after workspace lock validation (exit 76).
 					return baseEp.Exec(ctx, "exit 76", endpoint.ExecOptions{})
 				}
-				// Wrap stdin to pause mid-stream while the uncompressed leased shell is running.
+				// Capture original stdin BEFORE overwriting options.Stdin to avoid data race / deadlock.
+				src := options.Stdin
 				pr, pw := io.Pipe()
+				options.Stdin = pr
 				go func() {
-					data, _ := io.ReadAll(options.Stdin)
+					defer pw.Close()
+					data, _ := io.ReadAll(src)
 					half := len(data) / 2
 					_, _ = pw.Write(data[:half])
 					close(writerActive)
-					<-releaseWriter
+					select {
+					case <-releaseWriter:
+					case <-ctx.Done():
+						return
+					}
 					_, _ = pw.Write(data[half:])
-					_ = pw.Close()
 				}()
-				options.Stdin = pr
 				return baseEp.Exec(ctx, command, options)
 			},
 		}
@@ -241,12 +250,19 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 			done <- installErr
 		}()
 
-		<-writerActive
+		select {
+		case <-writerActive:
+		case err := <-done:
+			t.Fatalf("install finished before uncompressed leased writer became active (err=%v, createCount=%d)", err, ep.createCount.Load())
+		case <-time.After(5 * time.Second):
+			release()
+			t.Fatal("timed out waiting for uncompressed leased writer to start")
+		}
 		// While the uncompressed fallback writer is actively streaming, an
 		// independent exclusive flock on the workspace MUST fail with EWOULDBLOCK.
 		lockDir, err := os.Open(work.Directory)
 		if err != nil {
-			close(releaseWriter)
+			release()
 			t.Fatal(err)
 		}
 		defer lockDir.Close()
@@ -263,7 +279,7 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 			}
 			time.Sleep(15 * time.Millisecond)
 		}
-		close(releaseWriter)
+		release()
 		if err := <-done; err != nil {
 			t.Fatalf("leased uncompressed fallback failed: %v", err)
 		}
