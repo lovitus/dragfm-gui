@@ -1,12 +1,26 @@
 # Issue #3 当前交付游标
 
-## 2026-12-26 WAN helper 压缩直传优化、窄栏终端标题收口与实机穿透/提权验收批次
+## 2026-12-26 候选 a39656f（macos-26）WAN 压缩直传优化、窄栏排版收口与 6 阶段实机穿透/提权验收闭环
 
+- **已闭环候选**：[PR #4](https://github.com/lovitus/dragfm-gui/pull/4) 分支 `fix/issue-3-acceptance` 指向 `a39656facf167697189b8fba345cca1fc2fbc8f0`（tree `7e3e0dc8a8671bf094905d7fe017d2198a7d5065`），仅针对 **macOS arm64**，维持 open draft，未合并、未发布。详细需求对照与诚实完成度见 [HANDOFF.md](HANDOFF.md)。
 - **本批优化与修复**：
   - `internal/assets/assets.go` & `internal/remoteagent/remoteagent.go`：新增 `LinuxAgentBundle`/`LinuxHansBundle` 与 `installBinary`，优先通过 SSH stdin 直接流式推送已压缩 `.gz` helper/Hans 并在远端 `gzip -dc` + `sha256sum` 校验通过后原子 `chmod 0700` + `mv -f`（校验不匹配退出 73 立即 fail-closed 清理临时文件，传输退出未确认 `ErrCommandExitUnconfirmed` 不回退；仅在远端缺少 `gzip`/`sha256sum` 等确认失败时回退 SFTP 原子写入）；同时 `remoteHash` 优先在远端执行 `sha256sum`，消除 ~17 MB WAN SFTP 往返读回。
-  - `internal/remoteagent/{remote_hash_test.go,install_binary_test.go}`：补齐先红后绿行为回归（含 `.github/workflows/build.yml` 一次性 `c492dfe` `REMOTE_HASH_READBACK` 对照步骤）及压缩快路径/哈希不匹配 fail-closed/未确认退出不回退/无 exec 回退/取消不回退测试。
+  - `internal/remoteagent/{remote_hash_test.go,install_binary_test.go}`：补齐先红后绿行为回归（`.github/workflows/build.yml` 一次性 `c492dfe` 对照确认命中 `REMOTE_HASH_READBACK`）及压缩快路径/哈希不匹配 fail-closed/未确认退出不回退/无 exec 回退/取消不回退测试。
   - `frontend/src/styles.css`：修复窄栏 `.terminal-title` 标题与端点路径拥挤（首项 `flex: none`、间距 `gap: 8px`、末项 `display: block` 触发正常 `text-overflow: ellipsis`）。
-- **本批下一步**：推送后在 GitHub-hosted `validate-and-build` 取得同一次 run、同一 attempt（attempt 1）全 8 项通过（含 `c492dfe` `REMOTE_HASH_READBACK` 先红后绿证明），下载并核验 macOS arm64 解包成品与截图，随后使用该成品完成授权内网提权与公网 VPS↔内网真实跨 NAT 穿透（SSH 跳板池+缓存复用/失效、认证 SOCKS5 池测速排序、官方 Hans v1.7.0 公网 ICMP 穿透、控制机内存流与 WAN helper 部署耗时对比）及本机隔离复验。
+- **同次运行、同尝试 8/8 通过**：[51907338822](https://github.com/lovitus/dragfm-gui/actions/runs/51907338822)（`pull_request`，`attempt 1`）**全部 8 项作业 `success`**（含 `c492dfe` `REMOTE_HASH_READBACK` 先红后绿对照、Go unit `432` / race `431`、SSH `104+18+82=204`、原生与独立解包原生 `27/4/4/8/7`）。
+  - 外盘目录：`dragfm-gui/issue3-a39656f-run51907338822/`。核验 `SHA256SUMS` 5/5 OK（固定清单 SHA-256 `f70cb1fc914ed433f77b0e9dd94dd7a566284d8c350b5b61612f4b4c60c59da3`）、`PROVENANCE.json` 与 `PACKAGED_ACCEPTANCE.json` 同源一致、`dragfm-gui-source.tar.gz` SHA-256 `80031d647df35e51306e1b81969ff989ff02bf8c9d56b24cbf42014179e4b99a`、`dragfm-gui-darwin-arm64.tar.gz` SHA-256 `d0daa19a5e738b45385e446e3890601476c701453be72b2ab921d78083fc395c`、解包二进制 SHA-256 `0ad41db427919ca4b9d8ab8fc68a8110598cc34995ddacfc83b57d5a8a256a3b`（Mach-O 64-bit arm64、`codesign --verify --verbose=2` 通过）。
+  - 目视核查 `running-and-pending.png` / `history-and-terminal.png`：窄栏 `.terminal-title` 间距清晰、长路径正常以 `...` 省略截断，无拥挤或重叠（已在 `postponed-tasks.md` 标为闭合）。
+- **同一解包成品（`0ad41db4...`）本机隔离 + 6 阶段实机穿透/提权验收全过**：
+  - 本机双阶段隔离交互验收（`.dragfm-native-c492dfe-kd0i896t/evidence/SUMMARY.json`）：Phase 1 `11/11` + Phase 2 `6/6` + `filesystem_verified: true`。
+  - 授权 3 台真实 Linux 主机（两台不同内网段 CentOS 7 + 一台公网 Debian 9 VPS，仅在一次性 `/tmp/dragfm-live-verify-*` 操作，生产进程与网卡列表 100% 未变、临时目录与进程清理归零）6 阶段穿透与提权验收（`.dragfm-native-traversal-ubzhole8/evidence/TRAVERSAL_SUMMARY.json` & `CLEANUP.json`）：
+    1. **公网→内网真实 NAT 反转**：`source-push` 被 NAT 阻断后自动反转 `direct · target-pull · rsync`（512 KiB SHA-256 一致）；
+    2. **内网 root 保护目录权限与安全移动**：`0700` 源目录 → `0555` 只读目标目录复制与安全移动（`direct · source-push · rsync`），校验 `0555:0` 目录权限与 `0600:0` 文件权限原样保留、源端哈希校验后删源；
+    3. **认证 SOCKS5 池 3 次中位测速排序**：双认证代理（低延迟内网 vs 高延迟公网）经 3 次探测自动优选低延迟代理完成 `socks-pool · SOCKS-FAST · source-push · rsync`（256 KiB SHA-256 一致）；
+    4. **SSH 跳板池发现与跨进程重启按主机对缓存复用**：首次通过已登录公网主机完成 `jump-pool · WAN-G2 · source-push · rsync` 并持久化缓存至 `GetConnectionOverview()`；重启进程后免重探直接命中缓存复用（181.5s → 162.5s，SHA-256 一致）；
+    5. **跳板缓存失效与控制机内存流兜底**：将跳板主机设为 `###允许跳板 false` 后缓存立即清空，跳过监听与 Hans 后回落 `controller-memory-relay · source-push · memory-stream`（控制机 `$TMPDIR` 零暂存、SHA-256 一致）；
+    6. **官方 Hans v1.7.0 真实公网 ICMP 穿透**：经 `允许 Hans v5 ICMP 隧道` 显式确认后，压缩直传部署官方 Hans v1.7.0，在公网 VPS（临时 TUN server，`--require-v5` + 指纹固定）与 NAT 后内网机（userspace SOCKS client）间建立真实公网 ICMP 隧道并完成 `hans · server=WAN-G2-ISO · source-push · rsync`（128 KiB SHA-256 一致，结束后零残留进程与 TUN 接口）。
+- **实机性能观察（非阻断、可按需后续优化）**：在两端直连双向均不可达（尤其目标端落入 NAT 黑洞触发 15s TCP 超时）时，直连阶段会依次尝试多组 `agent` + `system` 超时路径，进入 SOCKS/跳板/Hans 前存在约 140–160s 的直连探测耗时；若用户希望显著缩短跨 NAT 回退耗时，可后续增加“方向级 TCP 可达性快速预检/短路”优化。
+- **唯一下一步**：等待用户审阅 `a39656f`（`0ad41db4...`）的 macOS arm64 全链闭环与实机穿透验收结果；经用户明确批准后再决定是否做跨 NAT 直连短路优化、合入文档更新、合并 PR #4、构建其余平台或发布 release。
 
 ## 2026-12-25 候选 c492dfe（macos-26）全 8 项同次运行同尝试闭环与本机解包验收
 

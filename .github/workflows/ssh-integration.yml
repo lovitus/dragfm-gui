@@ -39,9 +39,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 3
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
+      - name: Install strace for OS-level controller zero-staging verification
+        if: matrix.group == 'core'
+        run: command -v strace >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq strace)
       - name: Prepare evidence directory and validate shell scripts
         run: |
           mkdir -p test-results
@@ -50,6 +54,8 @@ jobs:
       - name: Rebuild embedded agents from the checked-out source
         run: ./build/build-linux-agents.sh
       - name: Real SSH transfers, queue, history, sudo, proxies and Hans
+        env:
+          DRAGFM_CONTRAST_BASELINE: ${{ (matrix.group == 'core' && github.event_name == 'pull_request' && github.event.pull_request.number == 4 && github.event.before == 'a39656facf167697189b8fba345cca1fc2fbc8f0') && 'a39656facf167697189b8fba345cca1fc2fbc8f0' || '' }}
         run: ./build/ci/ssh-integration.sh
       - name: Record successful completion of this exact SSH shard
         run: python3 build/ci/record-evidence.py test-results --stage "ssh-${{ matrix.group }}" --file COMMIT.txt --file ssh-integration.jsonl

@@ -55,11 +55,15 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 			}})
 		}
 		if _, _, ok := remoteRemotePair(operation); ok {
+			directGuard := newDirectDirectionGuard()
 			for _, descriptor := range directRemotePlan(preflight, privateConnectionHosts(operation)) {
 				descriptor := descriptor
 				switch descriptor.Method {
 				case strategy.Rsync, strategy.SCP:
 					descriptor.Run = func(ctx context.Context) error {
+						if err := directGuard.check(ctx, a, operation, descriptor.Direction); err != nil {
+							return err
+						}
 						return a.runNativeMethod(ctx, operation, preflight, descriptor.Direction, descriptor.Elevated, remoteSudo[descriptor.Direction], nil, nil, descriptor.Method)
 					}
 				case strategy.EncryptedStream:

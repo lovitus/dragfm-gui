@@ -125,6 +125,24 @@ export DRAGFM_E2E_HANS=1
 export DRAGFM_E2E_SUDO=1
 export DRAGFM_E2E_SUDO_PASSWORD="$fixture_sudo_password"
 export DRAGFM_E2E_ROOT_KEY="$fixture/root_ed25519"
+if [[ -n "${DRAGFM_CONTRAST_BASELINE:-}" ]]; then
+  contrast_dir=$(mktemp -d "$RUNNER_TEMP/nat-shortcircuit-contrast.XXXXXXXX")
+  git archive "$DRAGFM_CONTRAST_BASELINE" | tar -x -C "$contrast_dir"
+  cp internal/webgui/direct_nat_shortcircuit_integration_test.go "$contrast_dir/internal/webgui/"
+  mkdir -p "$contrast_dir/internal/assets/payload"
+  cp -a internal/assets/payload/. "$contrast_dir/internal/assets/payload/"
+  set +e
+  (cd "$contrast_dir" && go test -mod=vendor -tags=integration -count=1 -v -timeout=4m ./internal/webgui -run '^TestHostedDirectUnreachableShortCircuitsBeforeNATTimeout$') > "$RUNNER_TEMP/nat-shortcircuit-contrast.log" 2>&1
+  contrast_status=$?
+  set -e
+  cat "$RUNNER_TEMP/nat-shortcircuit-contrast.log"
+  rm -rf -- "$contrast_dir"
+  test "$contrast_status" = 1
+  grep -q 'DIRECT_NAT_BLACKHOLE_SLOW' "$RUNNER_TEMP/nat-shortcircuit-contrast.log"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    echo "Baseline $DRAGFM_CONTRAST_BASELINE stalled under NAT DROP (DIRECT_NAT_BLACKHOLE_SLOW observed)." >> "$GITHUB_STEP_SUMMARY"
+  fi
+fi
 set +e
 go test -mod=vendor -tags=integration -race -count=1 -timeout=20m -json ./internal/webgui \
   -run "${DRAGFM_E2E_RUN:-^Test(Hosted.*|RemoteTransferMethodsOnHostedFixtures)$}" \
