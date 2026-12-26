@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/lovitus/dragfm-gui/internal/endpoint"
 )
@@ -194,6 +195,93 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 		if ep.createCount.Load() != 0 {
 			t.Fatalf("unverified workspace exec failure must not fall back to unlocked CreateAtomic, got %d", ep.createCount.Load())
 		}
+	})
+
+	t.Run("workspace-exit-76-missing-gzip-keeps-shared-flock-during-uncompressed-write", func(t *testing.T) {
+		parent := t.TempDir()
+		baseEp := endpoint.NewLocal()
+		work, err := createWorkspaceDirectory(context.Background(), baseEp, parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer work.remove(context.Background())
+
+		var execCalls atomic.Int32
+		writerActive := make(chan struct{})
+		releaseWriter := make(chan struct{})
+		ep := &spyInstallEndpoint{
+			Endpoint: baseEp,
+			onExec: func(ctx context.Context, command string, options endpoint.ExecOptions) error {
+				call := execCalls.Add(1)
+				if call == 1 {
+					// Simulate missing gzip after workspace lock validation (exit 76).
+					return baseEp.Exec(ctx, "exit 76", endpoint.ExecOptions{})
+				}
+				// Wrap stdin to pause mid-stream while the uncompressed leased shell is running.
+				pr, pw := io.Pipe()
+				go func() {
+					data, _ := io.ReadAll(options.Stdin)
+					half := len(data) / 2
+					_, _ = pw.Write(data[:half])
+					close(writerActive)
+					<-releaseWriter
+					_, _ = pw.Write(data[half:])
+					_ = pw.Close()
+				}()
+				options.Stdin = pr
+				return baseEp.Exec(ctx, command, options)
+			},
+		}
+
+		done := make(chan error, 1)
+		var installedPath string
+		go func() {
+			var installErr error
+			installedPath, installErr = installBinary(context.Background(), ep, work, work.Directory, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
+			done <- installErr
+		}()
+
+		<-writerActive
+		// While the uncompressed fallback writer is actively streaming, an
+		// independent exclusive flock on the workspace MUST fail with EWOULDBLOCK.
+		lockDir, err := os.Open(work.Directory)
+		if err != nil {
+			close(releaseWriter)
+			t.Fatal(err)
+		}
+		defer lockDir.Close()
+		var lockedOut bool
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			err := syscall.Flock(int(lockDir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				lockedOut = true
+				break
+			}
+			if err == nil {
+				_ = syscall.Flock(int(lockDir.Fd()), syscall.LOCK_UN)
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		close(releaseWriter)
+		if err := <-done; err != nil {
+			t.Fatalf("leased uncompressed fallback failed: %v", err)
+		}
+		if !lockedOut {
+			t.Fatal("exclusive flock succeeded while uncompressed workspace fallback writer was active")
+		}
+		if ep.createCount.Load() != 0 {
+			t.Fatalf("version-2 workspace missing-gzip fallback must not call unlocked CreateAtomic, got %d", ep.createCount.Load())
+		}
+		got, err := os.ReadFile(installedPath)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("uncompressed leased fallback payload mismatch: err=%v", err)
+		}
+		// After completion, exclusive flock must succeed again.
+		if err := syscall.Flock(int(lockDir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatalf("expected exclusive flock available after writer finished, got %v", err)
+		}
+		_ = syscall.Flock(int(lockDir.Fd()), syscall.LOCK_UN)
 	})
 
 	t.Run("hash-mismatch-fails-closed-and-cleans-temp", func(t *testing.T) {

@@ -538,6 +538,66 @@ const (
 	installCapabilityMissingExit = 76
 )
 
+func installViaShell(ctx context.Context, remote endpoint.Endpoint, workspace *Workspace, directory, name string, stream []byte, compressed bool, expectedHash, mismatchMessage string) (string, error) {
+	target := remote.Join(directory, name)
+	tmpName := ".dragfm-bin-" + randomHex(8)
+	var scriptBuilder strings.Builder
+	scriptBuilder.WriteString("set -e; set +x; export LC_ALL=C; unset GZIP; umask 077\n")
+	if workspace != nil {
+		// Validate workspace identity/marker and acquire shared flock BEFORE
+		// checking gzip capability, so lock contention (exit 73) or marker
+		// tampering (exit 1) never falls through to exit 76. Because lockScript
+		// itself verifies the marker with sha256sum, sha256sum is already present.
+		scriptBuilder.WriteString(workspace.lockScript(false))
+		scriptBuilder.WriteString("\n")
+		if compressed {
+			scriptBuilder.WriteString("if ! command -v gzip >/dev/null 2>&1; then exit 76; fi\n")
+		}
+		// lockScript pinned cwd to parent and validated base; enter via relative base, never re-resolving an absolute path.
+		scriptBuilder.WriteString("cd -P -- " + quotePOSIX(path.Base(workspace.Directory)) + "\n")
+	} else {
+		if compressed {
+			scriptBuilder.WriteString("if ! command -v gzip >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then exit 76; fi\n")
+		} else {
+			scriptBuilder.WriteString("if ! command -v sha256sum >/dev/null 2>&1; then exit 76; fi\n")
+		}
+		scriptBuilder.WriteString("cd -P -- " + quotePOSIX(directory) + "\n")
+	}
+	scriptBuilder.WriteString("tmp=" + quotePOSIX(tmpName) + "\n")
+	scriptBuilder.WriteString("trap 'command rm -f -- \"$tmp\"' EXIT\n")
+	scriptBuilder.WriteString("set -C\n")
+	if compressed {
+		scriptBuilder.WriteString("command gzip -dc > \"$tmp\"\n")
+	} else {
+		scriptBuilder.WriteString("command cat > \"$tmp\"\n")
+	}
+	scriptBuilder.WriteString("actual=$(command sha256sum < \"$tmp\")\n")
+	scriptBuilder.WriteString("actual=${actual%% *}\n")
+	scriptBuilder.WriteString("if [ \"$actual\" != " + quotePOSIX(expectedHash) + " ]; then exit 75; fi\n")
+	scriptBuilder.WriteString("command chmod 0700 -- \"$tmp\"\n")
+	scriptBuilder.WriteString("command mv -f -- \"$tmp\" " + quotePOSIX(name) + "\n")
+	scriptBuilder.WriteString("trap - EXIT\n")
+	scriptBuilder.WriteString("printf '%s\\n' \"$actual\"\n")
+	var stdout bytes.Buffer
+	err := remote.Exec(ctx, workspaceShell(scriptBuilder.String()), endpoint.ExecOptions{Stdin: bytes.NewReader(stream), Stdout: &stdout})
+	if err == nil {
+		if strings.TrimSpace(stdout.String()) == expectedHash {
+			return target, nil
+		}
+		return "", errors.New(mismatchMessage)
+	}
+	if errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
+		return "", errors.Join(ctx.Err(), err)
+	}
+	if ctx.Err() != nil {
+		return "", errors.Join(ctx.Err(), err)
+	}
+	if hasExitStatus(err, installHashMismatchExit) {
+		return "", errors.New(mismatchMessage)
+	}
+	return "", err
+}
+
 func installBinary(ctx context.Context, remote endpoint.Endpoint, workspace *Workspace, directory, name string, compressed, payload []byte, expectedHash, mismatchMessage string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -549,70 +609,34 @@ func installBinary(ctx context.Context, remote endpoint.Endpoint, workspace *Wor
 		return "", errors.New(mismatchMessage)
 	}
 	target := remote.Join(directory, name)
-	// Fast path: stream the already-compressed .gz payload directly over SSH
-	// stdin into gzip -dc and verify SHA-256 on the remote host before atomic
-	// chmod+rename. When installing into a version-2 Workspace, check tool
-	// availability first (exit 76 = explicit capability fallback) and then
-	// acquire the shared directory lease; any lease contention (exit 73) or
-	// directory/marker identity mismatch fails closed without unlocked fallback.
+	// Fast path: stream the already-compressed .gz payload over SSH stdin into
+	// gzip -dc and verify SHA-256 on the remote host before atomic chmod+rename.
+	// For version-2 Workspaces, both compressed and missing-gzip uncompressed
+	// paths execute inside workspace.lockScript(false) so fd 9's shared lock is
+	// held across the entire write, hash verification, chmod, and rename.
 	if len(compressed) > 0 {
-		tmpName := ".dragfm-bin-" + randomHex(8)
-		var scriptBuilder strings.Builder
-		scriptBuilder.WriteString("set -e; set +x; export LC_ALL=C; unset GZIP; umask 077\n")
-		if workspace != nil {
-			// Validate workspace identity/marker and acquire shared flock BEFORE
-			// checking gzip/sha256sum capability, so lock contention (exit 73)
-			// or marker tampering (exit 1) can never fall through to exit 76.
-			scriptBuilder.WriteString(workspace.lockScript(false))
-			scriptBuilder.WriteString("\n")
-			scriptBuilder.WriteString("if ! command -v gzip >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then exit 76; fi\n")
-			// lockScript pinned cwd to parent and validated base; enter via relative base, never re-resolving an absolute path.
-			scriptBuilder.WriteString("cd -P -- " + quotePOSIX(path.Base(workspace.Directory)) + "\n")
-		} else {
-			scriptBuilder.WriteString("if ! command -v gzip >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then exit 76; fi\n")
-			scriptBuilder.WriteString("cd -P -- " + quotePOSIX(directory) + "\n")
-		}
-		scriptBuilder.WriteString("tmp=" + quotePOSIX(tmpName) + "\n")
-		scriptBuilder.WriteString("trap 'command rm -f -- \"$tmp\"' EXIT\n")
-		scriptBuilder.WriteString("set -C\n")
-		scriptBuilder.WriteString("command gzip -dc > \"$tmp\"\n")
-		scriptBuilder.WriteString("actual=$(command sha256sum < \"$tmp\")\n")
-		scriptBuilder.WriteString("actual=${actual%% *}\n")
-		scriptBuilder.WriteString("if [ \"$actual\" != " + quotePOSIX(expectedHash) + " ]; then exit 75; fi\n")
-		scriptBuilder.WriteString("command chmod 0700 -- \"$tmp\"\n")
-		scriptBuilder.WriteString("command mv -f -- \"$tmp\" " + quotePOSIX(name) + "\n")
-		scriptBuilder.WriteString("trap - EXIT\n")
-		scriptBuilder.WriteString("printf '%s\\n' \"$actual\"\n")
-		var stdout bytes.Buffer
-		err := remote.Exec(ctx, workspaceShell(scriptBuilder.String()), endpoint.ExecOptions{Stdin: bytes.NewReader(compressed), Stdout: &stdout})
+		installed, err := installViaShell(ctx, remote, workspace, directory, name, compressed, true, expectedHash, mismatchMessage)
 		if err == nil {
-			if strings.TrimSpace(stdout.String()) == expectedHash {
-				return target, nil
-			}
-			return "", errors.New(mismatchMessage)
+			return installed, nil
 		}
-		if errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
-			return "", errors.Join(ctx.Err(), err)
+		if errors.Is(err, endpoint.ErrCommandExitUnconfirmed) || ctx.Err() != nil || err.Error() == mismatchMessage {
+			return "", err
 		}
-		if ctx.Err() != nil {
-			return "", errors.Join(ctx.Err(), err)
-		}
-		if hasExitStatus(err, installHashMismatchExit) {
-			return "", errors.New(mismatchMessage)
-		}
-		// When installing into a version-2 Workspace, allow SFTP fallback ONLY
-		// after workspace.lockScript(false) succeeded and reported missing
-		// gzip/sha256sum capability (exit 76). Never fall back after lock
-		// contention (exit 73), identity/marker failure, or unverified exec error.
 		if workspace != nil {
+			// On a version-2 Workspace, only explicit missing gzip (exit 76)
+			// falls back — and it stays inside a leased uncompressed shell.
 			if !hasExitStatus(err, installCapabilityMissingExit) {
 				return "", err
 			}
-		} else if hasAnyExitStatus(err) && !hasExitStatus(err, installCapabilityMissingExit) {
+			return installViaShell(ctx, remote, workspace, directory, name, payload, false, expectedHash, mismatchMessage)
+		}
+		if hasAnyExitStatus(err) && !hasExitStatus(err, installCapabilityMissingExit) {
 			return "", err
 		}
+	} else if workspace != nil {
+		return installViaShell(ctx, remote, workspace, directory, name, payload, false, expectedHash, mismatchMessage)
 	}
-	// Fallback for minimal hosts lacking gzip/sha256sum/flock or exec restrictions.
+	// Non-workspace fallback when exec or gzip/sha256sum is unavailable.
 	if err := writeAtomic(ctx, remote, target, payload, 0700); err != nil {
 		return "", err
 	}
