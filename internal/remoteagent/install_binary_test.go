@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/lovitus/dragfm-gui/internal/endpoint"
@@ -21,12 +22,17 @@ import (
 
 type spyInstallEndpoint struct {
 	endpoint.Endpoint
-	execErr     error
-	openCount   atomic.Int32
-	createCount atomic.Int32
+	execErr       error
+	onExec        func(ctx context.Context, command string, options endpoint.ExecOptions) error
+	createAtomicF func(ctx context.Context, path string, mode os.FileMode) (endpoint.AtomicWriter, error)
+	openCount     atomic.Int32
+	createCount   atomic.Int32
 }
 
 func (s *spyInstallEndpoint) Exec(ctx context.Context, command string, options endpoint.ExecOptions) error {
+	if s.onExec != nil {
+		return s.onExec(ctx, command, options)
+	}
 	if s.execErr != nil {
 		return s.execErr
 	}
@@ -40,8 +46,23 @@ func (s *spyInstallEndpoint) Open(ctx context.Context, path string) (io.ReadClos
 
 func (s *spyInstallEndpoint) CreateAtomic(ctx context.Context, path string, mode os.FileMode) (endpoint.AtomicWriter, error) {
 	s.createCount.Add(1)
+	if s.createAtomicF != nil {
+		return s.createAtomicF(ctx, path, mode)
+	}
 	return s.Endpoint.CreateAtomic(ctx, path, mode)
 }
+
+type failingAbortWriter struct {
+	writeErr error
+	abortErr error
+}
+
+var _ endpoint.AtomicWriter = (*failingAbortWriter)(nil)
+
+func (w *failingAbortWriter) Write(p []byte) (int, error) { return 0, w.writeErr }
+func (w *failingAbortWriter) Close() error                { return nil }
+func (w *failingAbortWriter) Commit() error               { return nil }
+func (w *failingAbortWriter) Abort() error                { return w.abortErr }
 
 func gzipBytes(t *testing.T, raw []byte) []byte {
 	t.Helper()
@@ -62,10 +83,18 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	expectedHash := hex.EncodeToString(sum[:])
 
-	t.Run("compressed-fast-path-avoids-sftp-upload-and-readback", func(t *testing.T) {
-		dir := t.TempDir()
+	t.Run("compressed-fast-path-with-workspace-lease-avoids-sftp", func(t *testing.T) {
+		parent := t.TempDir()
 		ep := &spyInstallEndpoint{Endpoint: endpoint.NewLocal()}
-		target, err := installBinary(context.Background(), ep, dir, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
+		work, err := createWorkspaceDirectory(context.Background(), ep, parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer work.remove(context.Background())
+		ep.openCount.Store(0)
+		ep.createCount.Store(0)
+
+		target, err := installBinary(context.Background(), ep, work, work.Directory, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
 		if err != nil {
 			t.Fatalf("fast path install failed: %v", err)
 		}
@@ -73,20 +102,14 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 			t.Fatalf("FAST_PATH_USED_SFTP: expected zero CreateAtomic/Open calls, got create=%d open=%d", ep.createCount.Load(), ep.openCount.Load())
 		}
 		got, err := os.ReadFile(target)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, payload) {
-			t.Fatal("installed binary content mismatch")
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("installed binary content mismatch: err=%v", err)
 		}
 		info, err := os.Stat(target)
-		if err != nil {
-			t.Fatal(err)
+		if err != nil || info.Mode().Perm() != 0700 {
+			t.Fatalf("expected mode 0700, got info=%v err=%v", info, err)
 		}
-		if info.Mode().Perm() != 0700 {
-			t.Fatalf("expected mode 0700, got %o", info.Mode().Perm())
-		}
-		entries, err := os.ReadDir(dir)
+		entries, err := os.ReadDir(work.Directory)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,15 +118,81 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 				t.Fatalf("leftover temporary binary file: %s", entry.Name())
 			}
 		}
-		digest, err := remoteHash(context.Background(), ep, target)
+	})
+
+	t.Run("workspace-exclusive-lock-contention-fails-closed-without-sftp-fallback", func(t *testing.T) {
+		parent := t.TempDir()
+		ep := &spyInstallEndpoint{Endpoint: endpoint.NewLocal()}
+		work, err := createWorkspaceDirectory(context.Background(), ep, parent)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if digest != expectedHash {
-			t.Fatalf("remoteHash=%s, want %s", digest, expectedHash)
+		defer work.remove(context.Background())
+		ep.openCount.Store(0)
+		ep.createCount.Store(0)
+
+		lockDir, err := os.Open(work.Directory)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if ep.openCount.Load() != 0 {
-			t.Fatalf("REMOTE_HASH_READBACK: expected remoteHash to use remote sha256sum without Open, got open=%d", ep.openCount.Load())
+		defer lockDir.Close()
+		if err := syscall.Flock(int(lockDir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		defer syscall.Flock(int(lockDir.Fd()), syscall.LOCK_UN)
+
+		if _, err := installBinary(context.Background(), ep, work, work.Directory, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch"); err == nil {
+			t.Fatal("expected installation to fail under exclusive workspace lock")
+		}
+		if ep.createCount.Load() != 0 {
+			t.Fatalf("exclusive lock contention must not fall back to unlocked CreateAtomic, got %d", ep.createCount.Load())
+		}
+		if _, err := os.Stat(filepath.Join(work.Directory, "dragfm-agent")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("locked workspace must not publish binary: %v", err)
+		}
+	})
+
+	t.Run("workspace-marker-mismatch-fails-closed-without-sftp-fallback", func(t *testing.T) {
+		parent := t.TempDir()
+		ep := &spyInstallEndpoint{Endpoint: endpoint.NewLocal()}
+		work, err := createWorkspaceDirectory(context.Background(), ep, parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(work.Directory)
+		ep.openCount.Store(0)
+		ep.createCount.Store(0)
+
+		markerPath := filepath.Join(work.Directory, markerName)
+		if err := os.WriteFile(markerPath, []byte(`{"version":2,"nonce":"tampered"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := installBinary(context.Background(), ep, work, work.Directory, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch"); err == nil {
+			t.Fatal("expected installation to fail when workspace marker digest mismatches")
+		}
+		if ep.createCount.Load() != 0 {
+			t.Fatalf("tampered workspace marker must not fall back to unlocked CreateAtomic, got %d", ep.createCount.Load())
+		}
+		if _, err := os.Stat(filepath.Join(work.Directory, "dragfm-agent")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("tampered workspace must not publish binary: %v", err)
+		}
+	})
+
+	t.Run("workspace-exec-unavailable-fails-closed-without-unverified-sftp-fallback", func(t *testing.T) {
+		parent := t.TempDir()
+		baseEp := endpoint.NewLocal()
+		work, err := createWorkspaceDirectory(context.Background(), baseEp, parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer work.remove(context.Background())
+
+		ep := &spyInstallEndpoint{Endpoint: baseEp, execErr: errors.New("exec unavailable")}
+		if _, err := installBinary(context.Background(), ep, work, work.Directory, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch"); err == nil {
+			t.Fatal("expected workspace installation to fail closed when lease script cannot execute")
+		}
+		if ep.createCount.Load() != 0 {
+			t.Fatalf("unverified workspace exec failure must not fall back to unlocked CreateAtomic, got %d", ep.createCount.Load())
 		}
 	})
 
@@ -111,7 +200,7 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 		dir := t.TempDir()
 		ep := &spyInstallEndpoint{Endpoint: endpoint.NewLocal()}
 		wrongHash := strings.Repeat("0", 64)
-		_, err := installBinary(context.Background(), ep, dir, "dragfm-agent", compressed, payload, wrongHash, "remote helper SHA-256 mismatch")
+		_, err := installBinary(context.Background(), ep, nil, dir, "dragfm-agent", compressed, payload, wrongHash, "remote helper SHA-256 mismatch")
 		if err == nil || !strings.Contains(err.Error(), "remote helper SHA-256 mismatch") {
 			t.Fatalf("expected SHA-256 mismatch error, got %v", err)
 		}
@@ -122,18 +211,15 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 			t.Fatalf("mismatched binary must not be published: %v", err)
 		}
 		entries, err := os.ReadDir(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 0 {
-			t.Fatalf("expected empty workspace after failed fast-path hash check, found %d entries", len(entries))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("expected empty workspace after failed fast-path hash check, found %d entries (err=%v)", len(entries), err)
 		}
 	})
 
 	t.Run("exec-unavailable-falls-back-to-sftp-write-and-readback", func(t *testing.T) {
 		dir := t.TempDir()
 		ep := &spyInstallEndpoint{Endpoint: endpoint.NewLocal(), execErr: errors.New("exec unavailable")}
-		target, err := installBinary(context.Background(), ep, dir, "hans", compressed, payload, expectedHash, "remote Hans SHA-256 mismatch")
+		target, err := installBinary(context.Background(), ep, nil, dir, "hans", compressed, payload, expectedHash, "remote Hans SHA-256 mismatch")
 		if err != nil {
 			t.Fatalf("fallback install failed: %v", err)
 		}
@@ -146,15 +232,40 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 		}
 	})
 
-	t.Run("unconfirmed-exec-exit-does-not-fallback", func(t *testing.T) {
+	t.Run("fallback-write-abort-unconfirmed-preserves-uncertainty", func(t *testing.T) {
 		dir := t.TempDir()
-		ep := &spyInstallEndpoint{Endpoint: endpoint.NewLocal(), execErr: endpoint.ErrCommandExitUnconfirmed}
-		_, err := installBinary(context.Background(), ep, dir, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
+		ep := &spyInstallEndpoint{
+			Endpoint: endpoint.NewLocal(),
+			execErr:  errors.New("exec unavailable"),
+			createAtomicF: func(ctx context.Context, path string, mode os.FileMode) (endpoint.AtomicWriter, error) {
+				return &failingAbortWriter{
+					writeErr: errors.New("sftp write broken"),
+					abortErr: endpoint.ErrCommandExitUnconfirmed,
+				}, nil
+			},
+		}
+		_, err := installBinary(context.Background(), ep, nil, dir, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
 		if !errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
-			t.Fatalf("expected ErrCommandExitUnconfirmed, got %v", err)
+			t.Fatalf("expected fallback Abort ErrCommandExitUnconfirmed preserved, got %v", err)
+		}
+	})
+
+	t.Run("joined-cancellation-and-unconfirmed-exit-preserves-both-causes", func(t *testing.T) {
+		dir := t.TempDir()
+		ctx, cancel := context.WithCancel(context.Background())
+		ep := &spyInstallEndpoint{
+			Endpoint: endpoint.NewLocal(),
+			onExec: func(ctx context.Context, command string, options endpoint.ExecOptions) error {
+				cancel()
+				return errors.Join(context.Canceled, endpoint.ErrCommandExitUnconfirmed)
+			},
+		}
+		_, err := installBinary(ctx, ep, nil, dir, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
+			t.Fatalf("expected both context.Canceled and ErrCommandExitUnconfirmed preserved, got %v", err)
 		}
 		if ep.createCount.Load() != 0 || ep.openCount.Load() != 0 {
-			t.Fatalf("unconfirmed exec exit must not fall back to SFTP, got create=%d open=%d", ep.createCount.Load(), ep.openCount.Load())
+			t.Fatalf("cancelled unconfirmed install must not fall back to SFTP, got create=%d open=%d", ep.createCount.Load(), ep.openCount.Load())
 		}
 	})
 
@@ -163,7 +274,7 @@ func TestInstallBinaryCompressedFastPathAndFallbacks(t *testing.T) {
 		ep := &spyInstallEndpoint{Endpoint: endpoint.NewLocal()}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := installBinary(ctx, ep, dir, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
+		_, err := installBinary(ctx, ep, nil, dir, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("expected context.Canceled, got %v", err)
 		}

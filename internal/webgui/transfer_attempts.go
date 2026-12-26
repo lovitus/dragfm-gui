@@ -61,7 +61,7 @@ func (a *App) planTransfer(operation transfer.Operation, preflight transfer.Pref
 				switch descriptor.Method {
 				case strategy.Rsync, strategy.SCP:
 					descriptor.Run = func(ctx context.Context) error {
-						if err := directGuard.check(ctx, a, operation, descriptor.Direction); err != nil {
+						if err := directGuard.check(ctx, a, operation, descriptor.Direction, descriptor.Elevated); err != nil {
 							return err
 						}
 						return a.runNativeMethod(ctx, operation, preflight, descriptor.Direction, descriptor.Elevated, remoteSudo[descriptor.Direction], nil, nil, descriptor.Method)

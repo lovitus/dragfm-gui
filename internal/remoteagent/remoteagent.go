@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -48,6 +49,7 @@ type Session struct {
 	files             []*endpoint.Remote
 	filesErr          error // protected by filesMu; unconfirmed file startup
 	installation      config.WorkspaceRecord
+	workspace         *Workspace
 	journal           WorkspaceJournal
 }
 
@@ -284,7 +286,7 @@ func (s *Session) Manifest(target string) (transfer.Manifest, error) {
 	return manifest, nil
 }
 
-func InstallHans(ctx context.Context, session *Session, architecture string) (string, error) {
+func InstallHans(ctx context.Context, session *Session, architecture string) (_ string, result error) {
 	if session == nil || session.remote == nil {
 		return "", errors.New("remote helper is not running")
 	}
@@ -292,7 +294,43 @@ func InstallHans(ctx context.Context, session *Session, architecture string) (st
 	if err != nil {
 		return "", err
 	}
-	return installBinary(ctx, session.remote, session.Directory, "hans", compressed, payload, expectedHash, "remote Hans SHA-256 mismatch")
+	session.filesMu.Lock()
+	defer session.filesMu.Unlock()
+	defer func() {
+		if result != nil && (!transfer.Retryable(result) || errors.Is(result, endpoint.ErrCommandExitUnconfirmed)) {
+			session.filesErr = errors.Join(session.filesErr, result)
+		}
+	}()
+	if session.done != nil {
+		select {
+		case <-session.done:
+			return "", errors.New("remote helper is closed")
+		default:
+		}
+	}
+	installCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if session.done != nil {
+		go func() {
+			select {
+			case <-session.done:
+				cancel()
+			case <-installCtx.Done():
+			}
+		}()
+	}
+	if session.ctx != nil {
+		stopParent := context.AfterFunc(session.ctx, cancel)
+		defer stopParent()
+	}
+	if err := installCtx.Err(); err != nil {
+		return "", err
+	}
+	target, err := installBinary(installCtx, session.remote, session.workspace, session.Directory, "hans", compressed, payload, expectedHash, "remote Hans SHA-256 mismatch")
+	if err != nil && errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
+		return "", transfer.PreserveSource(err)
+	}
+	return target, err
 }
 
 func (s *Session) StartHansServer(job, binary, network, identity, lease, passphrase string) (string, error) {
@@ -372,8 +410,13 @@ func start(ctx context.Context, remote *endpoint.Remote, architecture string, el
 		}
 		return failure
 	}
-	binaryPath, err := installBinary(ctx, remote, directory, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
+	binaryPath, err := installBinary(ctx, remote, installation, directory, "dragfm-agent", compressed, payload, expectedHash, "remote helper SHA-256 mismatch")
 	if err != nil {
+		if errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
+			// A compressed installer may still be writing inside the workspace.
+			// Retain the marked directory and recovery record for safe recovery.
+			return nil, transfer.PreserveSource(err)
+		}
 		return nil, cleanup(err)
 	}
 	handshakeCtx, stopDeadline := context.WithTimeout(ctx, 15*time.Second)
@@ -435,7 +478,7 @@ func start(ctx context.Context, remote *endpoint.Remote, architecture string, el
 		}
 		return nil, cleanup(failure)
 	}
-	session := &Session{Protocol: protocol, Directory: directory, remote: remote, ssh: sshSession, stdin: stdin, elevated: elevated, sudoAuthenticated: sudoPrompt != "" && strings.Contains(stderr.String(), sudoPrompt), ctx: ctx, done: make(chan struct{}), installation: installation.Record(), journal: journal}
+	session := &Session{Protocol: protocol, Directory: directory, remote: remote, ssh: sshSession, stdin: stdin, elevated: elevated, sudoAuthenticated: sudoPrompt != "" && strings.Contains(stderr.String(), sudoPrompt), ctx: ctx, done: make(chan struct{}), installation: installation.Record(), workspace: installation, journal: journal}
 	if elevated {
 		session.sudoPassword = sudoPassword
 	}
@@ -479,13 +522,23 @@ func writeAtomic(ctx context.Context, remote endpoint.Endpoint, path string, dat
 		return err
 	}
 	if _, err := writer.Write(data); err != nil {
-		_ = writer.Abort()
-		return err
+		return errors.Join(err, writer.Abort())
 	}
-	return writer.Commit()
+	if err := ctx.Err(); err != nil {
+		return errors.Join(err, writer.Abort())
+	}
+	if err := writer.Commit(); err != nil {
+		return errors.Join(err, writer.Abort())
+	}
+	return nil
 }
 
-func installBinary(ctx context.Context, remote endpoint.Endpoint, directory, name string, compressed, payload []byte, expectedHash, mismatchMessage string) (string, error) {
+const (
+	installHashMismatchExit      = 75
+	installCapabilityMissingExit = 76
+)
+
+func installBinary(ctx context.Context, remote endpoint.Endpoint, workspace *Workspace, directory, name string, compressed, payload []byte, expectedHash, mismatchMessage string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -498,44 +551,68 @@ func installBinary(ctx context.Context, remote endpoint.Endpoint, directory, nam
 	target := remote.Join(directory, name)
 	// Fast path: stream the already-compressed .gz payload directly over SSH
 	// stdin into gzip -dc and verify SHA-256 on the remote host before atomic
-	// chmod+rename. This avoids uploading uncompressed bytes and reading the
-	// entire binary back over SFTP on high-latency WAN links.
+	// chmod+rename. When installing into a version-2 Workspace, check tool
+	// availability first (exit 76 = explicit capability fallback) and then
+	// acquire the shared directory lease; any lease contention (exit 73) or
+	// directory/marker identity mismatch fails closed without unlocked fallback.
 	if len(compressed) > 0 {
 		tmpName := ".dragfm-bin-" + randomHex(8)
-		script := "set -e; set +x; export LC_ALL=C; unset GZIP; umask 077\n" +
-			"cd -P -- " + quotePOSIX(directory) + "\n" +
-			"tmp=" + quotePOSIX(tmpName) + "\n" +
-			"trap 'command rm -f -- \"$tmp\"' EXIT\n" +
-			"set -C\n" +
-			"command gzip -dc > \"$tmp\"\n" +
-			"actual=$(command sha256sum < \"$tmp\")\n" +
-			"actual=${actual%% *}\n" +
-			"if [ \"$actual\" != " + quotePOSIX(expectedHash) + " ]; then exit 73; fi\n" +
-			"command chmod 0700 -- \"$tmp\"\n" +
-			"command mv -f -- \"$tmp\" " + quotePOSIX(name) + "\n" +
-			"trap - EXIT\n" +
-			"printf '%s\\n' \"$actual\"\n"
+		var scriptBuilder strings.Builder
+		scriptBuilder.WriteString("set -e; set +x; export LC_ALL=C; unset GZIP; umask 077\n")
+		if workspace != nil {
+			// Validate workspace identity/marker and acquire shared flock BEFORE
+			// checking gzip/sha256sum capability, so lock contention (exit 73)
+			// or marker tampering (exit 1) can never fall through to exit 76.
+			scriptBuilder.WriteString(workspace.lockScript(false))
+			scriptBuilder.WriteString("\n")
+			scriptBuilder.WriteString("if ! command -v gzip >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then exit 76; fi\n")
+			// lockScript pinned cwd to parent and validated base; enter via relative base, never re-resolving an absolute path.
+			scriptBuilder.WriteString("cd -P -- " + quotePOSIX(path.Base(workspace.Directory)) + "\n")
+		} else {
+			scriptBuilder.WriteString("if ! command -v gzip >/dev/null 2>&1 || ! command -v sha256sum >/dev/null 2>&1; then exit 76; fi\n")
+			scriptBuilder.WriteString("cd -P -- " + quotePOSIX(directory) + "\n")
+		}
+		scriptBuilder.WriteString("tmp=" + quotePOSIX(tmpName) + "\n")
+		scriptBuilder.WriteString("trap 'command rm -f -- \"$tmp\"' EXIT\n")
+		scriptBuilder.WriteString("set -C\n")
+		scriptBuilder.WriteString("command gzip -dc > \"$tmp\"\n")
+		scriptBuilder.WriteString("actual=$(command sha256sum < \"$tmp\")\n")
+		scriptBuilder.WriteString("actual=${actual%% *}\n")
+		scriptBuilder.WriteString("if [ \"$actual\" != " + quotePOSIX(expectedHash) + " ]; then exit 75; fi\n")
+		scriptBuilder.WriteString("command chmod 0700 -- \"$tmp\"\n")
+		scriptBuilder.WriteString("command mv -f -- \"$tmp\" " + quotePOSIX(name) + "\n")
+		scriptBuilder.WriteString("trap - EXIT\n")
+		scriptBuilder.WriteString("printf '%s\\n' \"$actual\"\n")
 		var stdout bytes.Buffer
-		err := remote.Exec(ctx, workspaceShell(script), endpoint.ExecOptions{Stdin: bytes.NewReader(compressed), Stdout: &stdout})
+		err := remote.Exec(ctx, workspaceShell(scriptBuilder.String()), endpoint.ExecOptions{Stdin: bytes.NewReader(compressed), Stdout: &stdout})
 		if err == nil {
 			if strings.TrimSpace(stdout.String()) == expectedHash {
 				return target, nil
 			}
 			return "", errors.New(mismatchMessage)
 		}
-		if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
 		if errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
-			return "", err
+			return "", errors.Join(ctx.Err(), err)
 		}
-		// Exit status 73 means gzip and sha256sum both ran and proved the
-		// written bytes did not match expectedHash: fail closed immediately.
-		if isHashMismatchExit(err) {
+		if ctx.Err() != nil {
+			return "", errors.Join(ctx.Err(), err)
+		}
+		if hasExitStatus(err, installHashMismatchExit) {
 			return "", errors.New(mismatchMessage)
 		}
+		// When installing into a version-2 Workspace, allow SFTP fallback ONLY
+		// after workspace.lockScript(false) succeeded and reported missing
+		// gzip/sha256sum capability (exit 76). Never fall back after lock
+		// contention (exit 73), identity/marker failure, or unverified exec error.
+		if workspace != nil {
+			if !hasExitStatus(err, installCapabilityMissingExit) {
+				return "", err
+			}
+		} else if hasAnyExitStatus(err) && !hasExitStatus(err, installCapabilityMissingExit) {
+			return "", err
+		}
 	}
-	// Fallback for minimal hosts lacking gzip/sha256sum or exec restrictions.
+	// Fallback for minimal hosts lacking gzip/sha256sum/flock or exec restrictions.
 	if err := writeAtomic(ctx, remote, target, payload, 0700); err != nil {
 		return "", err
 	}
@@ -549,19 +626,31 @@ func installBinary(ctx context.Context, remote endpoint.Endpoint, directory, nam
 	return target, nil
 }
 
-func isHashMismatchExit(err error) bool {
+func hasExitStatus(err error, code int) bool {
 	if err == nil {
 		return false
 	}
 	var sshExit *ssh.ExitError
-	if errors.As(err, &sshExit) && sshExit.ExitStatus() == 73 {
+	if errors.As(err, &sshExit) {
+		return sshExit.ExitStatus() == code
+	}
+	var exitStatus interface{ ExitCode() int }
+	if errors.As(err, &exitStatus) {
+		return exitStatus.ExitCode() == code
+	}
+	return false
+}
+
+func hasAnyExitStatus(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sshExit *ssh.ExitError
+	if errors.As(err, &sshExit) {
 		return true
 	}
 	var exitStatus interface{ ExitCode() int }
-	if errors.As(err, &exitStatus) && exitStatus.ExitCode() == 73 {
-		return true
-	}
-	return strings.Contains(err.Error(), "exit status 73") || strings.Contains(err.Error(), "exited with status 73")
+	return errors.As(err, &exitStatus)
 }
 
 func isSHA256Hex(value string) bool {
@@ -590,10 +679,10 @@ func remoteHash(ctx context.Context, remote endpoint.Endpoint, path string) (str
 		if isSHA256Hex(digest) {
 			return digest, nil
 		}
-	} else if ctx.Err() != nil {
-		return "", ctx.Err()
 	} else if errors.Is(err, endpoint.ErrCommandExitUnconfirmed) {
-		return "", err
+		return "", errors.Join(ctx.Err(), err)
+	} else if ctx.Err() != nil {
+		return "", errors.Join(ctx.Err(), err)
 	}
 	reader, err := remote.Open(ctx, path)
 	if err != nil {

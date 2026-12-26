@@ -1,5 +1,17 @@
 # Issue #3 当前交付游标
 
+## 2026-12-26 跨 NAT 直连短路、需求 M OS 级零暂存证明与 Codex 复审收口批次
+
+- **已验证前序基线（`3fe4b4c` / run `51924047216`，attempt 1，8/8 全绿）**：
+  - 外盘目录：`dragfm-gui/issue3-3fe4b4c-run51924047216/`；`SHA256SUMS` 5/5 OK（`b6903961...`），解包二进制 `619f3aa30983c95564c16c7ec2763398820411eb1213d1cdf11e944d32b0d621`（`Mach-O 64-bit arm64`，`codesign` 通过），Go unit `437` / race `436`。
+  - `ssh-core` 证明：`51920839245` 记录 `a39656f` 在 NAT `iptables DROP` 下命中 `DIRECT_NAT_BLACKHOLE_SLOW`；`51924047216` 实测 4 次直连黑洞仅耗时 `3.03s`，且 `TestHostedControllerMemoryRelayOSZeroStaging`（`strace -f`，4 MiB / 259 次系统调用 / 7 线程 / 负对照捕获 3 类违规 / 真实中转 0 违规）通过。
+  - 4 台授权真实 Linux 主机（3 台内网 CentOS 7 + 1 台公网 Debian 9 VPS，仅一次性 `/tmp/dragfm-live-verify-*`，生产进程与网卡零变动，100% 清理）6 阶段实机加速复验（`.dragfm-native-traversal-usbkcw8s/evidence/TRAVERSAL_SUMMARY.json`）全过：公网→内网 NAT 反转 `95.4s → 21.2s`（4.5×）、认证 SOCKS5 池 `194.9s → 62.8s`（3.1×）、SSH 跳板发现/跨重启缓存命中 `181.5s → 62.5s` / `162.5s → 40.6s`、控制机内存流 `144.8s → 23.6s`（6.1×）、官方 Hans v1.7.0 公网 ICMP 穿透 `184.4s → 55.0s`（3.4×）。
+- **本批 Codex `reviewer` 独立跨模型复审修复（2 P1 + 4 P2 + 1 NIT）**：
+  - **P1-1**：`installBinary` 接入 `Workspace.lockScript(false)` 共享目录锁、将哈希不匹配退出码改用 `75` 与 `flock` 退出码 `73` 解耦、保留 `errors.Join(ctx.Err(), err)` 双原因，且未确认退出（`ErrCommandExitUnconfirmed`）在 `start()` 与 `InstallHans()` 均保留工作区与恢复记录（联动 `Session.filesErr` 阻止 `Session.Close` 误删）。
+  - **P1-2 / P2-1 / P2-2 / P2-3**：`directDirectionGuard` 不再以普通用户负缓存抑制提权或预检已提权直连；经 `initiator.Fork` 隔离可选探针连接防止超时波及父任务传输；使用 `python3 -I -B` / `python -S -B` 仅捕获 `(socket.timeout, OSError)` 并在无 Python 时 fail-open，移除模糊 Bash `rc=1` 与子串匹配；补齐空缓存实测与不可达源端未触发 `.helper-denied` 的正向/负向断言。
+  - **P2-4**：`TestHostedControllerMemoryRelayOSZeroStaging` 显式断言 `Progress.Method == "controller-stream"` 与 4 MiB 进度、独立统计已解析系统调用并兼容多线程 `SIGURG`/`resumed` 行。
+- **唯一下一步**：回到同一 Codex `reviewer` 会话确认 `APPROVE` 后提交推送跑通最终 8/8 hosted CI，合并 PR #4 至 `main`，并触发 `platforms.yml`（`all_platforms=true`）构建并原生验证全部 6 平台。
+
 ## 2026-12-26 候选 a39656f（macos-26）WAN 压缩直传优化、窄栏排版收口与 6 阶段实机穿透/提权验收闭环
 
 - **已闭环候选**：[PR #4](https://github.com/lovitus/dragfm-gui/pull/4) 分支 `fix/issue-3-acceptance` 指向 `a39656facf167697189b8fba345cca1fc2fbc8f0`（tree `7e3e0dc8a8671bf094905d7fe017d2198a7d5065`），仅针对 **macOS arm64**，维持 open draft，未合并、未发布。详细需求对照与诚实完成度见 [HANDOFF.md](HANDOFF.md)。

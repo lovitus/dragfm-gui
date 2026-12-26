@@ -1,8 +1,8 @@
 # dragfm-gui 交接文档（最初需求与诚实完成度）
 
-> 更新日期：2026-12-26  
-> 当前已闭环候选：`a39656facf167697189b8fba345cca1fc2fbc8f0`（tree `7e3e0dc8a8671bf094905d7fe017d2198a7d5065`，分支 `fix/issue-3-acceptance`，[PR #4](https://github.com/lovitus/dragfm-gui/pull/4) 保持 open draft，未合并、未发布）  
-> 当前交付范围：**仅 macOS arm64**（其他平台/架构按用户决策延期，待用户确认 macOS arm64 可用后再启动构建与发布）。原 `dragfm` TUI 保留，旧 Fyne 原型保留但非主线。
+> 更新日期：2026-12-26
+> 当前候选分支：`fix/issue-3-acceptance`（[PR #4](https://github.com/lovitus/dragfm-gui/pull/4)；前序已验 8/8 基线 `3fe4b4c` / run `51924047216`，当前工作区包含待提交的 Codex 复审 P1/P2 收口修复）
+> 交付推进：macOS arm64 已完成同次 8/8、本机隔离验收与两轮多机实机穿透/提权验收；待本次 Codex 复审收口通过 8/8 hosted CI 后即合并 PR #4 并启动 6 平台原生构建验收。原 `dragfm` TUI 保留，旧 Fyne 原型保留但非主线。
 
 ---
 
@@ -32,7 +32,7 @@
      - **SSH 跳板池发现、跨重启按主机对缓存复用与 `NoRelay` 失效**：首次经已登录公网主机完成 `jump-pool · WAN-G2 · source-push · rsync` 并持久化缓存；进程重启后免重探直接命中缓存复用（181.5s → 162.5s）；设置 `###允许跳板 false` 后缓存立即清空并回落 `controller-memory-relay · source-push · memory-stream`（控制机 `$TMPDIR` 零暂存）；
      - **官方 Hans v1.7.0 真实公网 ICMP 穿透**：经 `允许 Hans v5 ICMP 隧道` 显式确认后压缩直传部署官方 Hans v1.7.0，公网 VPS（临时 TUN server，`--require-v5` + 指纹固定）↔ NAT 后内网机（userspace SOCKS client）建立真实公网 ICMP 隧道并完成 `hans · server=WAN-G2-ISO · source-push · rsync`（128 KiB SHA-256 一致，结束后零残留进程与 TUN 接口）。
    - **第一轮 3 机基础实机验收（`c492dfe` / `16f0e441...`）**：已覆盖本机↔CentOS 7、双 CentOS 7 复制/目录合并/安全移动、真实 GNU Bash 4.2/5.0 登录 PTY 与编辑拒绝恢复、Running+Pending 取消交接、后台刷新期间连续命令、远端 `h`/`d`、重启恢复历史免重复 TOFU、真实 2-hop FlySSH 路由传输及公网 Ubuntu 20.04 下载。
-   - **实机性能观察（非阻断）**：当两端直连双向均不可达（尤其目标端落入 NAT 黑洞触发 15s TCP 超时）时，直连阶段会依次尝试多组 `agent` + `system` 超时路径，进入 SOCKS/跳板/Hans 前耗时约 140–160s；后续可按需增加“方向级 TCP 可达性快速预检/短路”进一步压缩跨 NAT 回退时间。
+   - **跨 NAT 直连短路实机提速复验（`3fe4b4c` / `619f3aa3...`）**：在 4 台授权真实 Linux 主机（3 台内网 CentOS 7 + 1 台公网 Debian 9 VPS）复跑 6 阶段穿透验收，公网→内网 NAT 反转 `95.4s → 21.2s`（4.5×）、认证 SOCKS5 池 `194.9s → 62.8s`（3.1×）、SSH 跳板发现/跨重启缓存命中 `181.5s → 62.5s` / `162.5s → 40.6s`、控制机内存流 `144.8s → 23.6s`（6.1×）、官方 Hans v1.7.0 公网 ICMP 穿透 `184.4s → 55.0s`（3.4×），4 机生产进程与网卡列表 100% 未变。
 
 ---
 
@@ -54,9 +54,9 @@
 | **H** | 每次启动主密码、首次确认+明文 hint、Argon2id + XChaCha20-Poly1305、原子写入与当前用户权限、程序旁优先/系统回退、锁定与按选择保存凭据 | **受控已验** | Hosted 与解包 `NORMAL_STARTUP_VAULT`（7 项，普通无参数启动覆盖相邻优先、系统回退、错误密码、手动锁定与重启）与 vault 密文不含明文凭据校验；本机隔离验收复核密文不含主密码与两阶段重启。 | 便携路径在用户自定义只读目录/外接卷权限下的实机行为建议首测前备份现有 vault。 |
 | **I** | 预检（绝对路径/冲突/空间/源快照/工具/架构）、同机判定（machine-id/指纹/身份歧义保守跨机）与同机 `cp`/`mv` | **受控已验** | `ssh-core`（104 项）含 `TestHostedClonedMachineIDCannotRedirectCopyOrMove`、`TestHostedSameSSHDChrootsCannotRedirectMove` 等；Go 预检与同机回归通过。 | 非受控异构远端发行版/受限环境待现场观察。 |
 | **J** | 直接跨机 4 方向×权限（源普通推/目标普通拉/源提权推/目标提权拉）、`rsync`→FlySSH SCP→加密流→`tar+ncat`、随机高端口、私网明文判断与风险确认、免密→会话→保存密码 | **受控+实机已验** | `ssh-transports` 48 格真实 OpenSSH 传输矩阵 + `ssh-protected`（18 项）+ hosted/解包 Mac 受保护目录 scoped sudo 下载；实机验证公网→内网 NAT 自动反转 `target-pull · rsync`、内网 root `0700 → 0555` 保护复制与安全移动（权限与 SHA-256 完整保留）。 | 生产环境中非 root 用户的自定义 `sudoers` 密码策略未单独现场实测（hosted 已覆盖 scoped sudo 密码与拒绝提权保源）。 |
-| **K** | SOCKS 池实际发起端 3 次 TCP 探测中位排序；SSH 跳板池真实握手、成功主机对缓存优先且失效重探 | **受控+实机已验** | `ssh-transports` 覆盖认证 SOCKS 与 SSH 跳板矩阵、缓存失效重探；实机验证双认证 SOCKS5 代理 3 次测速自动优选低延迟代理（`socks-pool · SOCKS-FAST · source-push · rsync`），以及 SSH 跳板发现、跨进程重启缓存命中复用与 `NoRelay` 失效清空。 | 直连双方向均不可达时进入池前的超时探测耗时偏长（可按需后续做方向级 TCP 快速预检优化）。 |
+| **K** | SOCKS 池实际发起端 3 次 TCP 探测中位排序；SSH 跳板池真实握手、成功主机对缓存优先且失效重探 | **受控+实机已验** | `ssh-transports` 覆盖认证 SOCKS 与 SSH 跳板矩阵、缓存失效重探；`3fe4b4c` 已落地单次传输普通用户直连 3 秒 TCP 快速预检短路（`51920839245` 记录 `a39656f` `DIRECT_NAT_BLACKHOLE_SLOW` 红→绿），4 主机实机验证 SOCKS5 池 3 次测速优选低延迟代理（`62.8s`）及 SSH 跳板发现/跨重启缓存命中（`40.6s`）与 `NoRelay` 失效清空。 | 本次 Codex 复审收口进一步隔离探针传输与提权绕过，提交后由下一轮 8/8 hosted CI 验证。 |
 | **L** | 官方 Hans v1.7.0 release 二进制、单端高权 server + userspace SOCKS client、随机网段/强口令/固定指纹/require-v5、角色反转与首次影响确认 | **受控+实机已验** | `ssh-transports` 8 项真实 TCP 数据面；实机验证公网 Debian 9 VPS（临时 TUN server，`--require-v5` + 指纹固定）↔ NAT 后内网 CentOS 7（userspace SOCKS client）真实公网 ICMP 穿透传输（`hans · server=WAN-G2-ISO · source-push · rsync`，SHA-256 一致、零残留进程与 TUN）。 | 极端禁 ping（运营商丢弃全部 ICMP Echo）链路下按设计自然回落控制机内存流。 |
-| **M** | 最终控制机有界内存流中转（禁止落盘）、目标同目录随机 partial/fsync/rename、目录逐项保留链接/权限/mtime/高权所有权 | **部分受控 / 明确未验 OS I/O 追踪** | 实现采用 `Source.Open` → 256 KiB 有界缓冲 → `Destination.CreateAtomic`；双保护队列、目录合并、取消与内容 SHA 已在 hosted 与本机验证。 | **控制机进程级 OS I/O 零暂存追踪明确未验**（见 `postponed-tasks.md`）；未注册普通工具 partial 的跨重启自动回收已延期。 |
+| **M** | 最终控制机有界内存流中转（禁止落盘）、目标同目录随机 partial/fsync/rename、目录逐项保留链接/权限/mtime/高权所有权 | **受控+OS 级已验（Linux hosted）** | 实现采用 `Source.Open` → 256 KiB 有界缓冲 → `Destination.CreateAtomic`；`3fe4b4c`（run `51924047216`）hosted `ssh-core` `TestHostedControllerMemoryRelayOSZeroStaging` 用 `strace -f` 追踪隔离中转子进程（内置短命文件与可写 `MAP_SHARED` 负对照校准、4 MiB SHA-256、259 次系统调用 / 7 线程 / 0 违规）；当前工作区进一步强化 `Progress.Method == "controller-stream"` 与已解析系统调用计数，待下一轮 hosted CI 验证；macOS 实机确认控制机 `$TMPDIR` 零暂存。 | 其余控制端 OS（macOS/Windows）未单独部署 OS 级 syscall 追踪器，共享同一 Go 流式 `transfer.Run` 实现；未注册普通工具 partial 跨重启自动回收已延期。 |
 | **N** | 跨机移动逐文件 SHA-256 与目录清单核对、源未变才删源、失败明确“已复制未移动”、取消与合法所有权标记资源清理 | **受控已验** | `ssh-core` 与 hosted/解包 Mac 原生覆盖源变化保源、同步失败保源、移动哈希门禁、5 秒取消上限、目录 `flock` 与合法标记清理；`postponed-tasks.md` 保留多重异常收尾 P3 延期说明。 | 真实断网/主机掉电场景无法保证立即远端清理（按设计仅回收具合法所有权标记资源）。 |
 | **O** | 内嵌四种 Linux agent/官方 Hans（amd64/arm64/386/armv7）、版本化加密 stdin 凭据协议、SFTP 禁用时 POSIX 安全回退、复用 FlySSH 并保持 CLI 兼容 | **受控已验（多架构实机未穷举）** | `FLYSSH_COMPATIBILITY.json`（27 项全过）；构建脚本嵌入 4 架构产物；`ssh-core` 覆盖 SFTP/POSIX 回退、指纹变化阻断与 helper 生命周期。 | Linux 4 种目标 CPU 架构的真实异构物理机运行未逐一穷举（hosted SSH 集成在 x86_64 Linux 容器执行）。 |
 | **P** | 当前 macOS arm64 单文件成品、`SHA256SUMS`、GPLv3/FlySSH/Hans 源码许可与可复现 workflow；其余平台用户确认后再发布 | **受控已验（macOS arm64 候选闭环）** | `51753098651`（attempt 1，8/8 全绿）产出完整 macOS arm64 候选包、源码归档、5 份许可证/说明、`SHA256SUMS`（5/5 OK）、`PROVENANCE.json`、`PACKAGED_ACCEPTANCE.json`（27/4/4/8/7）、Mach-O arm64、ad-hoc `codesign` 与本机隔离验收。 | 未配置 Apple Developer ID 签名/公证；其余 5 平台/架构按用户要求延期至 macOS arm64 人工确认后再构建；PR #4 未合并、未发布。 |
@@ -65,24 +65,15 @@
 
 ## 三、已核验产物与证据索引
 
-- **候选源码**：commit `a39656facf167697189b8fba345cca1fc2fbc8f0` · tree `7e3e0dc8a8671bf094905d7fe017d2198a7d5065`
-- **外盘已闭环候选包（来自 8/8 同 attempt 运行 `51907338822`）**：
-  - 批次目录：`dragfm-gui/issue3-a39656f-run51907338822/`
-  - `SHA256SUMS` 固定清单 SHA-256：`f70cb1fc914ed433f77b0e9dd94dd7a566284d8c350b5b61612f4b4c60c59da3`
-  - `dragfm-gui-source.tar.gz` SHA-256：`80031d647df35e51306e1b81969ff989ff02bf8c9d56b24cbf42014179e4b99a`
-  - `dragfm-gui-darwin-arm64.tar.gz` SHA-256：`d0daa19a5e738b45385e446e3890601476c701453be72b2ab921d78083fc395c`
-  - 解包可执行文件 `unpacked/dragfm-gui/dragfm-gui` SHA-256：`0ad41db427919ca4b9d8ab8fc68a8110598cc34995ddacfc83b57d5a8a256a3b`（Mach-O 64-bit arm64，`codesign --verify --verbose=2` 通过）
-  - 独立解包收据：`packaged-acceptance/PACKAGED_ACCEPTANCE.json`（`success: true`，`attempt: "1"`）
-  - Hosted 原生截图与证据：`native-evidence/`（已目视核查 `running-and-pending.png`、`history-and-terminal.png` 窄栏标题修复）
+- **最新已验 8/8 候选基线**：commit `3fe4b4c5100dc4c03baaa7e68871541df0e66433` · tree `ca64bcbe141c707c63a205bb51635dd434693ff5`（run `51924047216`，`attempt 1`，外盘 `dragfm-gui/issue3-3fe4b4c-run51924047216/`，`SHA256SUMS` `b6903961...` 5/5 OK，解包二进制 `619f3aa30983c95564c16c7ec2763398820411eb1213d1cdf11e944d32b0d621`）
+- **历史已验 8/8 候选**：`a39656f`（run `51907338822`，外盘 `dragfm-gui/issue3-a39656f-run51907338822/`，二进制 `0ad41db4...`）、`c492dfe`（run `51753098651`，外盘 `dragfm-gui/issue3-c492dfe-run51753098651/`，二进制 `16f0e441...`）
 - **私有目录证据（严禁提交至 Git）**：
-  - 运行状态收据：`run-51907338822-status.json` 及历史 `run-51753098651-status.json`
-  - 本机双阶段隔离交互验收汇总（`0ad41db4...`）：`.dragfm-native-c492dfe-kd0i896t/evidence/SUMMARY.json`（Phase 1 `11/11` + Phase 2 `6/6` + `filesystem_verified: true`）
-  - 6 阶段实机穿透/提权/公网 Hans ICMP 验收汇总（`0ad41db4...`）：`.dragfm-native-traversal-ubzhole8/evidence/TRAVERSAL_SUMMARY.json` 与 `CLEANUP.json`（6/6 全过、生产进程与网卡零变动、临时目录与进程 100% 归零）
-  - 首轮 3 机基础实机验收汇总（`16f0e441...`）：`.dragfm-native-live-c492dfe-yonkj_ir/evidence/LIVE_SUMMARY.json` 与 `CLEANUP.json`
+  - 运行状态收据：`run-51924047216-status.json`、`run-51907338822-status.json`、`run-51753098651-status.json`
+  - 4 主机 6 阶段实机穿透/提权/提速复验汇总（`619f3aa3...`）：`.dragfm-native-traversal-usbkcw8s/evidence/TRAVERSAL_SUMMARY.json` 与 `CLEANUP.json`
+  - 本机双阶段隔离交互验收汇总（`0ad41db4...`）：`.dragfm-native-c492dfe-kd0i896t/evidence/SUMMARY.json`
 
 ---
 
 ## 四、唯一下一步
 
-- 当前 **macOS arm64** 全链交付（`a39656f` 同一次 run、同一 attempt 全 8 项 hosted + 压缩直传先红后绿对照 + 外盘收据与签名核验 + 本机解包隔离验收 + 真实多机跨 NAT 穿透/提权/公网 Hans v1.7.0 ICMP 实机验收）已完整闭环。
-- 待用户审阅并决定是否需要：（1）合入本地文档更新并合并 PR #4；（2）追加跨 NAT 直连方向快速短路优化或控制机 OS 级 I/O 追踪；（3）启动其余平台构建与发布。
+- 确认本次 Codex `reviewer` P1/P2 收口修改获 `APPROVE` 后，提交推送取得最终 8/8 hosted CI 通过，随后合并 PR #4 至 `main`，并触发 `platforms.yml`（`all_platforms=true`）构建并原生验证全部 6 平台。

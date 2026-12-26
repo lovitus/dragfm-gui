@@ -103,13 +103,37 @@ func TestHostedControllerMemoryRelayWorkerHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer target.Close()
+		var sawControllerStream bool
+		var unexpectedMethod string
+		var maxBytes int64
 		if _, err := transfer.Run(ctx, transfer.Operation{
 			Source:      source,
 			Destination: target,
 			SourcePath:  spec.SourcePath,
 			TargetPath:  spec.TargetPath,
+			Progress: func(p transfer.Progress) {
+				if p.Method != "" {
+					if p.Method == "controller-stream" {
+						sawControllerStream = true
+					} else if unexpectedMethod == "" {
+						unexpectedMethod = p.Method
+					}
+				}
+				if p.BytesDone > maxBytes {
+					maxBytes = p.BytesDone
+				}
+			},
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if unexpectedMethod != "" {
+			t.Fatalf("unexpected non-controller-stream transfer method: %q", unexpectedMethod)
+		}
+		if !sawControllerStream {
+			t.Fatal("transfer.Run did not report Method == controller-stream")
+		}
+		if maxBytes < 4*1024*1024 {
+			t.Fatalf("expected controller-stream progress >= 4 MiB, got %d bytes", maxBytes)
 		}
 	default:
 		t.Fatalf("unknown worker mode: %q", spec.Mode)
@@ -237,14 +261,14 @@ func TestHostedControllerMemoryRelayOSZeroStaging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("analyze relay trace: %v", err)
 	}
-	if relaySummary.TotalLines == 0 {
-		t.Fatal("strace recorded zero syscalls for controller relay worker")
+	if relaySummary.ParsedSyscalls < 20 {
+		t.Fatalf("strace recorded too few parsed syscalls (%d, totalLines=%d) for controller relay worker", relaySummary.ParsedSyscalls, relaySummary.TotalLines)
 	}
 	if len(violations) > 0 {
 		t.Fatalf("OS_DISK_STAGING_DETECTED: controller memory relay performed %d forbidden disk/mmap syscall(s): %v", len(violations), violations)
 	}
-	t.Logf("OS zero-staging verified: payload=4MiB sha256=%s syscalls=%d threads=%d calibration_violations=%d relay_violations=0",
-		expectedSHA, relaySummary.TotalLines, len(relaySummary.PIDs), len(calViolations))
+	t.Logf("OS zero-staging verified: method=controller-stream payload=4MiB sha256=%s parsed_syscalls=%d total_lines=%d threads=%d calibration_violations=%d relay_violations=0",
+		expectedSHA, relaySummary.ParsedSyscalls, relaySummary.TotalLines, len(relaySummary.PIDs), len(calViolations))
 }
 
 func runStracedRelayWorker(ctx context.Context, straceBin, exe, traceFile string, spec relayWorkerSpec) (string, error) {
@@ -265,11 +289,14 @@ func runStracedRelayWorker(ctx context.Context, straceBin, exe, traceFile string
 }
 
 type straceSummary struct {
-	TotalLines int
-	PIDs       map[string]struct{}
+	TotalLines     int
+	ParsedSyscalls int
+	PIDs           map[string]struct{}
 }
 
-var straceLineRe = regexp.MustCompile(`^(?:\[pid\s+(\d+)\]\s+|(\d+)\s+)?([a-zA-Z0-9_]+)\((.*)$`)
+var stracePIDPrefixRe = regexp.MustCompile(`^(?:\[pid\s+(\d+)\]\s+|(\d+)\s+)?(.*)$`)
+var straceCallRe = regexp.MustCompile(`^([a-zA-Z0-9_]+)\((.*)$`)
+var straceResumedRe = regexp.MustCompile(`^<\.\.\.\s+([a-zA-Z0-9_]+)\s+resumed>(.*)$`)
 
 func analyzeRelayStrace(path string) (straceSummary, []string, error) {
 	file, err := os.Open(path)
@@ -284,22 +311,33 @@ func analyzeRelayStrace(path string) (straceSummary, []string, error) {
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "---") || strings.HasPrefix(line, "+++") {
+		if line == "" {
+			continue
+		}
+		pm := stracePIDPrefixRe.FindStringSubmatch(line)
+		pid, body := pm[1], pm[3]
+		if pid == "" {
+			pid = pm[2]
+		}
+		if strings.HasPrefix(body, "---") || strings.HasPrefix(body, "+++") {
 			continue
 		}
 		summary.TotalLines++
-		match := straceLineRe.FindStringSubmatch(line)
-		if match == nil {
+		var syscallName, rest string
+		isResumed := false
+		if match := straceCallRe.FindStringSubmatch(body); match != nil {
+			syscallName, rest = match[1], match[2]
+			summary.ParsedSyscalls++
+		} else if match := straceResumedRe.FindStringSubmatch(body); match != nil {
+			syscallName, rest = match[1], match[2]
+			isResumed = true
+		} else {
+			violations = append(violations, "unrecognized-trace-line:"+line)
 			continue
-		}
-		pid := match[1]
-		if pid == "" {
-			pid = match[2]
 		}
 		if pid != "" {
 			summary.PIDs[pid] = struct{}{}
 		}
-		syscallName, rest := match[3], match[4]
 		switch syscallName {
 		case "open", "openat", "openat2":
 			if strings.Contains(rest, `"/dev/null"`) {
@@ -309,7 +347,9 @@ func analyzeRelayStrace(path string) (straceSummary, []string, error) {
 				violations = append(violations, "writable-open:"+line)
 			}
 		case "creat", "memfd_create", "link", "linkat", "rename", "renameat", "renameat2", "unlink", "unlinkat":
-			violations = append(violations, "fs-mutation:"+line)
+			if !isResumed {
+				violations = append(violations, "fs-mutation:"+line)
+			}
 		case "mmap", "mmap2":
 			if strings.Contains(rest, "PROT_WRITE") && strings.Contains(rest, "MAP_SHARED") && !strings.Contains(rest, "MAP_ANONYMOUS") && !strings.Contains(rest, "MAP_ANON") {
 				violations = append(violations, "writable-file-mmap:"+line)

@@ -415,6 +415,12 @@ func TestHostedInitiatingUserPasswordlessQueuedTransfer(t *testing.T) {
 				initiatorIndex := 0
 				if mode.pull {
 					initiatorIndex = 1
+					if !mode.root {
+						// Positively verify ordinary unreachable source-push avoided helper deployment.
+						if _, err := remotes[0].Stat(ctx, remotes[0].Join(identities[0].home, ".helper-denied")); !errors.Is(err, fs.ErrNotExist) {
+							t.Fatalf("expected unreachable source to avoid helper deployment, stat err=%v", err)
+						}
+					}
 				}
 				initiatorRemote := remotes[initiatorIndex]
 				assertRemoteFile(t, ctx, initiatorRemote, initiatorRemote.Join(identities[initiatorIndex].home, ".helper-denied"), "denied\n")

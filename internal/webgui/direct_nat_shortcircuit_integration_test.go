@@ -51,18 +51,19 @@ func TestHostedDirectUnreachableShortCircuitsBeforeNATTimeout(t *testing.T) {
 	preflight := mustPreflight(t, ctx, operation)
 	allAttempts, _ := app.transferAttempts(operation, preflight)
 
-	// Exercise only the direct source-push rsync + scp attempts (ordinary + elevated)
-	// so the test isolates the blackhole direction's exact elapsed time.
+	// Exercise the ordinary direct source-push rsync + scp attempts so the
+	// test isolates the ordinary-user blackhole short-circuit without
+	// suppressing approved elevated routes (which run under a separate UID).
 	var pushNative []strategy.Attempt
 	for _, attempt := range allAttempts {
-		if attempt.Tier == strategy.Direct && attempt.Direction == strategy.SourcePush && (attempt.Method == strategy.Rsync || attempt.Method == strategy.SCP) {
+		if attempt.Tier == strategy.Direct && attempt.Direction == strategy.SourcePush && !attempt.Elevated && (attempt.Method == strategy.Rsync || attempt.Method == strategy.SCP) {
 			attempt.Risk = ""
 			attempt.Risks = nil
 			pushNative = append(pushNative, attempt)
 		}
 	}
-	if len(pushNative) < 2 {
-		t.Fatalf("expected at least 2 direct source-push native attempts, got %d", len(pushNative))
+	if len(pushNative) != 2 {
+		t.Fatalf("expected 2 ordinary direct source-push native attempts (rsync+scp), got %d", len(pushNative))
 	}
 
 	started := time.Now()
@@ -80,7 +81,7 @@ func TestHostedDirectUnreachableShortCircuitsBeforeNATTimeout(t *testing.T) {
 		t.Fatalf("expected %d failed attempt events, got %d", len(pushNative), failedCount)
 	}
 	t.Logf("direct source-push NAT blackhole (%d attempts) elapsed=%s", len(pushNative), elapsed)
-	if elapsed >= 20*time.Second {
-		t.Fatalf("DIRECT_NAT_BLACKHOLE_SLOW: %d direct source-push attempts took %s under NAT DROP (expected <20s via fast TCP pre-check short-circuit)", len(pushNative), elapsed)
+	if elapsed >= 12*time.Second {
+		t.Fatalf("DIRECT_NAT_BLACKHOLE_SLOW: %d direct source-push attempts took %s under NAT DROP (expected <12s via single 3s TCP pre-check short-circuit)", len(pushNative), elapsed)
 	}
 }
