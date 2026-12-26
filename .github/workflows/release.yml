@@ -32,12 +32,14 @@ jobs:
   validate:
     needs: intent
     uses: ./.github/workflows/build.yml
+    secrets: inherit
   ssh:
     needs: intent
     uses: ./.github/workflows/ssh-integration.yml
   platforms:
     needs: intent
     uses: ./.github/workflows/platforms.yml
+    secrets: inherit
   package:
     needs: [validate, ssh, platforms]
     runs-on: ubuntu-24.04
@@ -108,6 +110,32 @@ jobs:
             python build/ci/portable-smoke.py unpacked/dragfm-gui/dragfm-gui.exe
           else
             codesign --verify --verbose=2 unpacked/dragfm-gui/dragfm-gui
+            SIGNING_MODE="$(python3 -c "import json,os; p=next(x for x in json.load(open('release-bundle/PROVENANCE.json'))['platforms'] if x['os']=='darwin' and x['arch']==os.environ['TARGET_ARCH']); print(p.get('signing_mode','ad-hoc'))")"
+            DMG_FILE="release-bundle/dragfm-gui-darwin-$TARGET_ARCH.dmg"
+            test -f "$DMG_FILE"
+            if [[ "$SIGNING_MODE" == developer-id* ]]; then
+              codesign --verify --strict --verbose=2 "$DMG_FILE"
+            fi
+            if [ "$SIGNING_MODE" = "developer-id-notarized" ]; then
+              xcrun stapler validate "$DMG_FILE"
+              spctl -a -t open --context context:primary-signature -vv "$DMG_FILE"
+              MOUNT_DIR="$(python3 - "$DMG_FILE" <<'PY'
+          import plistlib, subprocess, sys
+          out = subprocess.check_output(["hdiutil", "attach", "-nobrowse", "-readonly", "-plist", sys.argv[1]])
+          data = plistlib.loads(out)
+          for ent in data.get("system-entities", []):
+              if ent.get("mount-point"):
+                  print(ent["mount-point"])
+                  break
+          PY
+          )"
+              trap 'hdiutil detach "$MOUNT_DIR" -force >/dev/null 2>&1 || true' EXIT
+              codesign --verify --deep --strict --verbose=2 "$MOUNT_DIR/dragfm.app"
+              xcrun stapler validate "$MOUNT_DIR/dragfm.app"
+              spctl -a -vvv -t exec "$MOUNT_DIR/dragfm.app"
+              hdiutil detach "$MOUNT_DIR" -force
+              trap - EXIT
+            fi
             python build/ci/portable-smoke.py unpacked/dragfm-gui/dragfm-gui
             if [ "$TARGET_ARCH" = arm64 ]; then
               python build/ci/native-smoke.py unpacked/dragfm-gui/dragfm-gui
